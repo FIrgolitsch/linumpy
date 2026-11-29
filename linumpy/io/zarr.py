@@ -1,7 +1,14 @@
-"""OME-Zarr I/O helpers for linumpy."""
+"""OME-Zarr I/O helpers for linumpy.
 
-# Configure dask thread pool based on environment variables
-from linumpy.config.threads import configure_dask
+Only zarr is imported with this module. dask and ome_zarr are imported by the
+functions that write a pyramid, so a script that only reads a volume does not
+load them: together they open about 1,500 files at start, and they bring in
+cupy and scipy. dask takes its scheduler settings from the environment set by
+:mod:`linumpy.config.threads`.
+"""
+
+# Sets the thread limits, and the dask settings, in the environment
+import linumpy.config.threads  # noqa: F401
 
 import atexit
 import logging
@@ -10,20 +17,15 @@ import tempfile
 from collections.abc import Sequence
 from importlib.metadata import version
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import dask.array as da
 import numpy as np
 import zarr
 import zarr.storage
-from ome_zarr.dask_utils import resize as da_resize
-from ome_zarr.format import CurrentFormat
-from ome_zarr.io import parse_url
-from ome_zarr.reader import Multiscales, Reader
-from ome_zarr.scale import Methods
-from ome_zarr.writer import write_image, write_multiscales_metadata
 
-configure_dask()
+if TYPE_CHECKING:
+    import dask.array as da
+    from ome_zarr.format import CurrentFormat
 
 
 def create_tempstore(dir: str | None = None, suffix: str | None = None) -> zarr.storage.LocalStore:
@@ -214,6 +216,10 @@ def save_omezarr(
             opts["shards"] = tuple(shards)
         storage_options.append(opts)
 
+    from ome_zarr.io import parse_url
+    from ome_zarr.scale import Methods
+    from ome_zarr.writer import write_image
+
     pyramid_kw = {"max_layer": int(n_levels), "method": Methods.RESIZE.value, "downscale": 2}
     ome_zarr_version = version("ome-zarr")
     metadata = {"method": "ome_zarr.writer.write_image", "version": ome_zarr_version, "args": pyramid_kw}
@@ -259,18 +265,7 @@ def resolve_omezarr_level_path(zarr_path: Path, level: int = 0) -> Path:
     Path
         On-disk path of the level's zarr array.
     """
-    zarr_loc = parse_url(zarr_path)
-    assert zarr_loc is not None
-    reader = Reader(zarr_loc)
-    nodes = list(reader())
-    image_node = nodes[0]
-
-    multiscale = None
-    for spec in image_node.specs:
-        if isinstance(spec, Multiscales):
-            multiscale = spec
-    assert multiscale is not None, "No Multiscales spec found in zarr file"
-    return Path(zarr_path) / multiscale.datasets[level]
+    return Path(zarr_path) / _read_multiscales(zarr_path)["datasets"][level]["path"]
 
 
 def read_omezarr(zarr_path: Path, level: int = 0) -> tuple:
@@ -288,22 +283,11 @@ def read_omezarr(zarr_path: Path, level: int = 0) -> tuple:
     :type res: tuple (3,)
     :return res: Voxel size of zarr array.
     """
-    zarr_loc = parse_url(zarr_path)
-    assert zarr_loc is not None
-    reader = Reader(zarr_loc)
-    nodes = list(reader())
-    image_node = nodes[0]
+    dataset = _read_multiscales(zarr_path)["datasets"][level]
+    vol = zarr.open_array(Path(zarr_path) / dataset["path"], mode="r")
 
-    multiscale = None
-    for spec in image_node.specs:
-        if isinstance(spec, Multiscales):
-            multiscale = spec
-    assert multiscale is not None, "No Multiscales spec found in zarr file"
-    vol = zarr.open_array(Path(zarr_path) / multiscale.datasets[level], mode="r")
-
-    coord_transforms = image_node.metadata["coordinateTransformations"][level]
     scale = [1] * len(vol.shape)
-    for tr in coord_transforms:
+    for tr in dataset.get("coordinateTransformations") or []:
         if tr["type"] == "scale":
             scale = tr["scale"]
             break
@@ -316,6 +300,22 @@ def _multiscales_of(group: zarr.Group) -> dict:
     attrs: dict[str, Any] = dict(group.attrs.asdict())
     holder: dict[str, Any] = attrs.get("ome", attrs)
     return holder["multiscales"][0]
+
+
+def _read_multiscales(zarr_path: Path | str) -> dict:
+    """Return the multiscales entry of the OME-Zarr group at *zarr_path*, read with zarr alone.
+
+    The entry lists the pyramid levels: ``datasets[i]["path"]`` is the array
+    of level ``i`` and ``datasets[i]["coordinateTransformations"]`` holds its
+    voxel size. ome_zarr's ``Reader`` gives the same, at the cost of loading
+    ome_zarr and dask for every script that opens a volume.
+    """
+    group = zarr.open_group(str(zarr_path), mode="r")
+    attrs: dict[str, Any] = dict(group.attrs.asdict())
+    holder: dict[str, Any] = attrs.get("ome", attrs)
+    multiscales = holder.get("multiscales")
+    assert multiscales, "No Multiscales spec found in zarr file"
+    return multiscales[0]
 
 
 def create_omezarr_level(
@@ -342,6 +342,8 @@ def create_omezarr_level(
     :param shards: Dimension of shards. `None` for no sharding.
     :return array, name: The empty array and its path in the group.
     """
+    from ome_zarr.format import CurrentFormat
+
     group = zarr.open_group(str(zarr_path), mode="r+")
     listed = [dataset["path"] for dataset in _multiscales_of(group)["datasets"]]
     level0 = group[listed[0]]
@@ -399,16 +401,10 @@ def read_omezarr_resolutions(zarr_path: Path) -> list[list[float]]:
     :param zarr_path: Path of the OME-Zarr group.
     :return resolutions: One ``[z, y, x]`` voxel size per level, level 0 first.
     """
-    zarr_loc = parse_url(zarr_path)
-    assert zarr_loc is not None
-    reader = Reader(zarr_loc)
-    nodes = list(reader())
-    image_node = nodes[0]
-
     resolutions = []
-    for coord_transforms in image_node.metadata["coordinateTransformations"]:
+    for dataset in _read_multiscales(zarr_path)["datasets"]:
         scale = None
-        for tr in coord_transforms:
+        for tr in dataset.get("coordinateTransformations") or []:
             if tr["type"] == "scale":
                 scale = [float(v) for v in tr["scale"]]
                 break
@@ -513,6 +509,9 @@ class OmeZarrWriter:
         * Expected ordering for axes in `shape` and `chunk_shape` is `(c,
             z, y, x)`.
         """
+        from ome_zarr.format import CurrentFormat
+        from ome_zarr.io import parse_url
+
         self.fmt = CurrentFormat()
         self.shape = shape
         self.downscale_factor = downscale_factor
@@ -610,10 +609,15 @@ class OmeZarrWriter:
             "version": version("ome-zarr"),
             "args": {"max_layer": len(self.level_arrays)},
         }
+        from ome_zarr.writer import write_multiscales_metadata
+
         write_multiscales_metadata(self.root, datasets, axes=self.axes, metadata=metadata)
 
     def _downsample_pyramid_on_disk(self, parent: zarr.Group, paths: list) -> None:
         """Downsample the high-resolution array at *paths[0]* to fill each remaining level."""
+        import dask.array as da
+        from ome_zarr.dask_utils import resize as da_resize
+
         group_path = str(parent.store_path)
         img_path = parent.store_path / parent.path
         image_path = Path(group_path) / parent.path
@@ -709,6 +713,8 @@ class OmeZarrWriter:
             "args": pyramid_kw,
         }
 
+        from ome_zarr.writer import write_multiscales_metadata
+
         write_multiscales_metadata(self.root, datasets, axes=self.axes, metadata=metadata)
 
 
@@ -747,6 +753,9 @@ class AnalysisOmeZarrWriter(OmeZarrWriter):
         if full_target_path.exists():
             print(f"Path exists: {full_target_path}")
             return
+
+        import dask.array as da
+        from ome_zarr.dask_utils import resize as da_resize
 
         # Open source from disk via dask
         path_to_array = image_path / source_path
@@ -975,5 +984,7 @@ class AnalysisOmeZarrWriter(OmeZarrWriter):
             "version": ome_zarr_version,
             "args": {"target_resolutions_um": valid_targets, "make_isotropic": make_isotropic},
         }
+
+        from ome_zarr.writer import write_multiscales_metadata
 
         write_multiscales_metadata(self.root, datasets, axes=self.axes, metadata=metadata)

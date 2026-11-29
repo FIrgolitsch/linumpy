@@ -152,6 +152,17 @@ def configure_thread_limits() -> int:
     # Also set dask configuration via environment variable
     # This limits dask's thread pool before dask is imported
     os.environ["DASK_NUM_WORKERS"] = str(max_threads)
+    # The rest of what configure_dask() sets, so that dask is configured
+    # whenever it is imported, also by a function deep in a run. dask reads
+    # DASK_* variables into its configuration at import.
+    os.environ.setdefault("DASK_SCHEDULER", "threads")
+    os.environ.setdefault("DASK_ARRAY__SLICING__SPLIT_LARGE_CHUNKS", "False")
+
+    # ITK starts new threads for every filter call with its default "Platform"
+    # threader: the stack was creating about 1,500 threads per second, and
+    # 1,000 small smoothing and resampling calls took 4.2 s against 1.2 s with
+    # a pool. ITK reads this at import, like the thread count above.
+    os.environ.setdefault("ITK_GLOBAL_DEFAULT_THREADER", "Pool")
 
     return max_threads
 
@@ -188,6 +199,8 @@ def configure_sitk() -> None:
 
         max_threads = int(os.environ.get("OMP_NUM_THREADS", _available_cpus()))
         sitk.ProcessObject.SetGlobalDefaultNumberOfThreads(max_threads)
+        # For a SimpleITK that was imported before this module set the environment.
+        sitk.ProcessObject.SetGlobalDefaultThreader(os.environ.get("ITK_GLOBAL_DEFAULT_THREADER", "Pool"))
     except ImportError:
         pass
 

@@ -151,3 +151,87 @@ def test_analysis_pyramid_still_resamples_an_anisotropic_base(tmp_path: Path) ->
     level0, res0 = read_omezarr(path, level=0)
     assert level0.shape == (20, 60, 60)
     assert list(res0) == pytest.approx([0.01, 0.01, 0.01])
+
+
+def test_readers_agree_with_the_ome_zarr_reader(tmp_path: Path) -> None:
+    """The level paths and voxel sizes are read with zarr alone; ome_zarr's Reader has to give the same."""
+    from ome_zarr.io import parse_url
+    from ome_zarr.reader import Multiscales, Reader
+
+    from linumpy.io.zarr import read_omezarr_resolutions, resolve_omezarr_level_path
+
+    path = tmp_path / "volume.ome.zarr"
+    save_omezarr(
+        da.from_array(np.arange(16 * 32 * 32, dtype=np.float32).reshape(16, 32, 32)), path, (0.2, 0.01, 0.02), n_levels=2
+    )
+    location = parse_url(path)
+    assert location is not None
+    node = next(iter(Reader(location)()))
+    spec = next(spec for spec in node.specs if isinstance(spec, Multiscales))
+    transforms = node.metadata["coordinateTransformations"]
+    assert len(spec.datasets) == 3
+    for level in (0, 1, 2, -1):
+        expected_scale = next(tr["scale"] for tr in transforms[level] if tr["type"] == "scale")
+        volume, scale = read_omezarr(path, level=level)
+        assert list(scale) == list(expected_scale)
+        assert resolve_omezarr_level_path(path, level) == path / spec.datasets[level]
+        assert volume.shape == node.data[level].shape
+    assert read_omezarr_resolutions(path) == [[float(v) for v in tr[0]["scale"]] for tr in transforms]
+
+
+def test_readers_accept_a_pyramid_described_at_the_top_level_and_refuse_a_plain_group(tmp_path: Path) -> None:
+    """NGFF 0.4 keeps ``multiscales`` at the top of the attributes, not under ``ome``."""
+    import zarr
+
+    from linumpy.io.zarr import read_omezarr_resolutions
+
+    path = tmp_path / "old.zarr"
+    group = zarr.open_group(str(path), mode="w", zarr_format=2)
+    group.create_array("0", shape=(4, 8, 8), dtype="float32", chunks=(4, 8, 8))
+    group.create_array("1", shape=(2, 4, 4), dtype="float32", chunks=(2, 4, 4))
+    scales = [[0.2, 0.01, 0.01], [0.4, 0.02, 0.02]]
+    datasets = [{"path": str(i), "coordinateTransformations": [{"type": "scale", "scale": s}]} for i, s in enumerate(scales)]
+    group.attrs["multiscales"] = [{"version": "0.4", "datasets": datasets}]
+    volume, scale = read_omezarr(path, level=1)
+    assert volume.shape == (2, 4, 4)
+    assert list(scale) == scales[1]
+    assert read_omezarr_resolutions(path) == scales
+
+    plain = tmp_path / "plain.zarr"
+    zarr.open_group(str(plain), mode="w")
+    with pytest.raises(AssertionError, match="No Multiscales"):
+        read_omezarr(plain)
+
+
+def test_opening_a_volume_does_not_load_dask_or_ome_zarr(tmp_path: Path) -> None:
+    """A script that only reads a volume starts without the libraries that only the writers need."""
+    import subprocess
+    import sys
+
+    path = tmp_path / "volume.ome.zarr"
+    save_omezarr(da.from_array(np.ones((4, 8, 8), dtype=np.float32)), path, (0.2, 0.01, 0.01), n_levels=0)
+    code = (
+        "import sys\n"
+        "from linumpy.io.zarr import read_omezarr\n"
+        f"volume, scale = read_omezarr({str(path)!r})\n"
+        "assert volume.shape == (4, 8, 8)\n"
+        "print(sorted(m for m in ('dask', 'ome_zarr', 'skimage', 'pandas', 'SimpleITK') if m in sys.modules))\n"
+    )
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert result.stdout.strip() == "[]", result.stdout
+
+
+def test_thread_settings_reach_dask_and_simpleitk_through_the_environment() -> None:
+    """Both read their settings at import, so they are configured whenever a function first imports them."""
+    import subprocess
+    import sys
+
+    code = (
+        "import linumpy.config.threads\n"
+        "import dask, dask.array\n"
+        "import SimpleITK as sitk\n"
+        "print(dask.config.get('scheduler'), dask.config.get('array.slicing.split_large_chunks'), "
+        "sitk.ProcessObject.GetGlobalDefaultThreader())\n"
+    )
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert result.stdout.split() == ["threads", "False", "Pool"], result.stdout
