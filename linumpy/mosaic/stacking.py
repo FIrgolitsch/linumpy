@@ -7,7 +7,7 @@ Consolidated from linum_stack_slices_motor.py and linum_stack_motor_only.py.
 from linumpy.config.threads import thread_budget
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from itertools import pairwise
 from typing import Any
@@ -413,7 +413,10 @@ def find_z_step_structure(
     lies far from it the planes compared do not show the same tissue, and the
     phase correlation locks onto structure that repeats (the folia of the
     cerebellum at sub-19 z16: 40 px, and a depth of 22 planes for a joint
-    that lies 33 deep).
+    that lies 33 deep). A smaller shift can be wrong too, and the planes then
+    match best at the depth that goes with it. So the planes are matched with
+    the shift and without it, and the shift is kept only when the best
+    matches are then stronger.
 
     The measurement is rejected, and the caller keeps the expected step, when
     too few planes can be placed, when the planes do not lie on one line
@@ -515,7 +518,6 @@ def find_z_step_structure(
     too_far = float(np.hypot(xy_shift[0], xy_shift[1])) * d > max_shift_px
     if too_far or not with_shift >= (as_placed if np.isfinite(as_placed) else -1.0):
         xy_shift = np.zeros(2)
-    info["shift"] = (float(xy_shift[0]) * d, float(xy_shift[1]) * d)
 
     # The search ranges of the moving planes overlap, so every fixed plane is
     # prepared once, and the planes are prepared on separate threads.
@@ -533,54 +535,82 @@ def find_z_step_structure(
     def _fixed_structure(f: int) -> tuple[np.ndarray, np.ndarray]:
         return _structure_image(fixed[f], tissue_threshold, sigma)
 
-    def _moved_structure(plane: int) -> tuple[np.ndarray, np.ndarray]:
-        return _structure_image(nd_shift(moving[plane], xy_shift, order=1), tissue_threshold, sigma)
-
     workers = thread_budget(8) if workers is None else max(1, int(workers))
-    if workers > 1:
-        with ThreadPoolExecutor(max_workers=workers) as executor:
-            fixed_structures = dict(zip(wanted, executor.map(_fixed_structure, wanted), strict=True))
-            moved_structures = dict(zip(planes, executor.map(_moved_structure, planes), strict=True))
-    else:
-        fixed_structures = {f: _fixed_structure(f) for f in wanted}
-        moved_structures = {plane: _moved_structure(plane) for plane in planes}
 
-    at_edge = False
-    matched: list[float] = []
-    for plane in planes:
-        moved_s, moved_mask = moved_structures[plane]
-        first = plane + expected_step - search_vox
-        last = plane + expected_step + search_vox
-        candidates = ranges[plane]
-        scores = np.array(
-            [
-                _masked_ncc(fixed_structures[f][0], moved_s, fixed_structures[f][1] & moved_mask, min_pixels // (d * d))
-                for f in candidates
-            ],
-            dtype=np.float64,
-        )
-        if not candidates or not np.isfinite(scores).any():
-            continue
-        best = int(np.nanargmax(scores))
-        # A best match at the end of a range that the slab's depth cut short says
-        # nothing: the true depth may lie beyond the data.
-        if (best == len(candidates) - 1 and candidates[-1] < last) or (best == 0 and candidates[0] > first):
-            continue
-        at_edge = at_edge or candidates[best] in (first, last)
-        # Position of the peak between planes, from the parabola through its neighbours.
-        offset = 0.0
-        if 0 < best < len(candidates) - 1 and np.isfinite(scores[best - 1]) and np.isfinite(scores[best + 1]):
-            curvature = scores[best - 1] - 2.0 * scores[best] + scores[best + 1]
-            if curvature < 0:
-                offset = float(np.clip(0.5 * (scores[best - 1] - scores[best + 1]) / curvature, -0.5, 0.5))
-        away = scores[np.abs(np.arange(len(candidates)) - best) >= 5]
-        info["planes"].append(plane)
-        info["steps"].append(round(candidates[best] + offset - plane, 2))
-        info["scores"].append(float(scores[best]))
-        info["distinct"].append(float(scores[best] - np.nanmax(away)) if np.isfinite(away).any() else float("nan"))
-        expected_at = plane + expected_step
-        info["at_expected"].append(float(scores[candidates.index(expected_at)]) if expected_at in candidates else float("nan"))
-        matched.append(candidates[best] + offset)
+    def _prepare(function: Callable[[int], tuple[np.ndarray, np.ndarray]], indices: list[int]) -> dict:
+        if workers > 1:
+            with ThreadPoolExecutor(max_workers=workers) as executor:
+                return dict(zip(indices, executor.map(function, indices), strict=True))
+        return {index: function(index) for index in indices}
+
+    fixed_structures = _prepare(_fixed_structure, wanted)
+
+    def _match(shift: np.ndarray) -> tuple[dict[str, list], list[float], bool]:
+        """Match every moving plane, moved by ``shift``, against its range of fixed planes."""
+
+        def _moved_structure(plane: int) -> tuple[np.ndarray, np.ndarray]:
+            moved = nd_shift(moving[plane], shift, order=1) if np.any(shift) else moving[plane]
+            return _structure_image(moved, tissue_threshold, sigma)
+
+        moved_structures = _prepare(_moved_structure, planes)
+        found: dict[str, list] = {"planes": [], "steps": [], "scores": [], "distinct": [], "at_expected": []}
+        matched: list[float] = []
+        at_edge = False
+        for plane in planes:
+            moved_s, moved_mask = moved_structures[plane]
+            first = plane + expected_step - search_vox
+            last = plane + expected_step + search_vox
+            candidates = ranges[plane]
+            scores = np.array(
+                [
+                    _masked_ncc(fixed_structures[f][0], moved_s, fixed_structures[f][1] & moved_mask, min_pixels // (d * d))
+                    for f in candidates
+                ],
+                dtype=np.float64,
+            )
+            if not candidates or not np.isfinite(scores).any():
+                continue
+            best = int(np.nanargmax(scores))
+            # A best match at the end of a range that the slab's depth cut short says
+            # nothing: the true depth may lie beyond the data.
+            if (best == len(candidates) - 1 and candidates[-1] < last) or (best == 0 and candidates[0] > first):
+                continue
+            at_edge = at_edge or candidates[best] in (first, last)
+            # Position of the peak between planes, from the parabola through its neighbours.
+            offset = 0.0
+            if 0 < best < len(candidates) - 1 and np.isfinite(scores[best - 1]) and np.isfinite(scores[best + 1]):
+                curvature = scores[best - 1] - 2.0 * scores[best] + scores[best + 1]
+                if curvature < 0:
+                    offset = float(np.clip(0.5 * (scores[best - 1] - scores[best + 1]) / curvature, -0.5, 0.5))
+            away = scores[np.abs(np.arange(len(candidates)) - best) >= 5]
+            found["planes"].append(plane)
+            found["steps"].append(round(candidates[best] + offset - plane, 2))
+            found["scores"].append(float(scores[best]))
+            found["distinct"].append(float(scores[best] - np.nanmax(away)) if np.isfinite(away).any() else float("nan"))
+            expected_at = plane + expected_step
+            expected_score = float(scores[candidates.index(expected_at)]) if expected_at in candidates else float("nan")
+            found["at_expected"].append(expected_score)
+            matched.append(candidates[best] + offset)
+
+        return found, matched, at_edge
+
+    # The shift is estimated on a few planes averaged, at the expected depth. At
+    # a joint that lies elsewhere it can be a few pixels wrong, and the planes
+    # then match at a depth that goes with the wrong shift: sub-22 z07 was put
+    # at 19 planes with a shift of 7 px, and lies at 25 without it. So the
+    # planes are matched both ways, and the shift is kept only where they then
+    # match better.
+    found, matched, at_edge = _match(np.zeros(2))
+    if np.any(xy_shift):
+        found_shifted, matched_shifted, at_edge_shifted = _match(xy_shift)
+        placed_score = float(np.median(found["scores"])) if found["scores"] else -1.0
+        shifted_score = float(np.median(found_shifted["scores"])) if found_shifted["scores"] else -1.0
+        if shifted_score > placed_score:
+            found, matched, at_edge = found_shifted, matched_shifted, at_edge_shifted
+        else:
+            xy_shift = np.zeros(2)
+    info.update(found)
+    info["shift"] = (float(xy_shift[0]) * d, float(xy_shift[1]) * d)
 
     if len(matched) < max(2, min_planes):
         info["reason"] = "too few planes"

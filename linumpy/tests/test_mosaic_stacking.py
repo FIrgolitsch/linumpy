@@ -1159,6 +1159,31 @@ def test_find_z_step_structure_drops_a_shift_that_does_not_help(monkeypatch):
     assert step == 22, info
 
 
+def test_find_z_step_structure_drops_a_shift_that_matches_the_planes_worse(monkeypatch):
+    """A shift that looks good on the averaged planes is still dropped when the planes match worse with it."""
+    import skimage.registration
+
+    from linumpy.mosaic import stacking
+
+    block = _textured_block(seed=6)
+    fixed, moving = _slab(block, 0), _slab(block, 22)
+    monkeypatch.setattr(
+        skimage.registration, "phase_cross_correlation", lambda *_args, **_kwargs: (np.array([3.0, -2.0]), 0.0, 0.0)
+    )
+    real_ncc = stacking._masked_ncc
+    calls = {"n": 0}
+
+    def ncc(a, b, mask, min_pixels):
+        calls["n"] += 1
+        # The second call scores the averaged planes with the shift: make it pass.
+        return 1.0 if calls["n"] == 2 else real_ncc(a, b, mask, min_pixels)
+
+    monkeypatch.setattr(stacking, "_masked_ncc", ncc)
+    step, info = stacking.find_z_step_structure(fixed, moving, expected_step=20, search_vox=8, min_pixels=500)
+    assert info["shift"] == (0.0, 0.0)
+    assert step == 22, info
+
+
 def test_below_own_surface_waits_for_the_tissue_level():
     from linumpy.mosaic.stacking import below_own_surface
 
