@@ -594,10 +594,10 @@ slab above has tissue it is written unchanged.
 A slab can lose its signal below its first planes: in sub-18 z21, z23 and z25
 the middle of the tissue is bright for seven planes and black below. Such a
 slab is trusted from its surface down and pastes a black band over the slab
-above, which still shows that tissue. For the slices listed in
-`stack_surface_lost_slices` the slab above is kept wherever the listed slab
-lies below `stack_surface_lost_level` (0.5) of it, except on the last two
-planes of the slab above. The list is per subject: applied to every joint the
+above, which still shows that tissue. For the slices flagged `signal_lost` in
+`slice_config.csv` the slab above is kept wherever the flagged slab lies
+below half of it, except on the last two planes of the slab above. The flag is set by
+hand and per slab: applied to every joint the
 rule keeps the slab above where the two slabs merely disagree, most at the
 edge of the tissue.
 

@@ -259,23 +259,16 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "joint. Needs --blend_cut_face_planes. 0 = off. [%(default)s]",
     )
     p.add_argument(
-        "--surface_lost_slices",
-        type=int,
-        nargs="*",
-        default=[],
-        help="Slices that lose their signal below their first planes. In the overlap the\n"
-        "slab above is kept wherever such a slab lies below --surface_lost_level of it,\n"
-        "so the slab does not paste a black band over tissue the slab above shows.\n"
-        "Only for slabs known to be like that: at an ordinary joint this keeps the slab\n"
-        "above where the two merely disagree. Needs --surface_handover_planes.",
-    )
-    p.add_argument(
         "--surface_lost_level",
         type=float,
         default=0.5,
-        help="For --surface_lost_slices: the incoming slab leaves the blend where it lies\n"
-        "below this fraction of the brightness of the slab above (fully at half of it).\n"
-        "[%(default)s]",
+        help="For the slices flagged signal_lost=true in --slice_config: slabs that lose\n"
+        "their signal below their first planes. In the overlap the slab above is kept\n"
+        "wherever such a slab lies below this fraction of its brightness (fully at half\n"
+        "of it), so the slab does not paste a black band over tissue the slab above\n"
+        "shows. The flag is per slab on purpose: at an ordinary joint this would keep\n"
+        "the slab above where the two merely disagree.\n"
+        "Needs --surface_handover_planes. [%(default)s]",
     )
     p.add_argument(
         "--mask_above_surface_planes",
@@ -1511,9 +1504,13 @@ def main() -> None:
     stacked = Counter("stack", "slabs stacked", len(z_matches))
     joint_level_rms: list[float] = []
     n_surface_voxels = 0
-    lost_slices = {int(slice_id) for slice_id in args.surface_lost_slices}
+    lost_slices: set[int] = set()
+    if args.slice_config and Path(args.slice_config).exists():
+        lost_slices = {int(slice_id) for slice_id in slice_config_io.signal_lost_slices(Path(args.slice_config))}
+        if lost_slices:
+            logger.info("slice_config flags %s as losing their signal (signal_lost)", sorted(lost_slices))
     if lost_slices and args.surface_handover_planes <= 0:
-        logger.warning("--surface_lost_slices has no effect without --surface_handover_planes")
+        logger.warning("signal_lost in slice_config has no effect without --surface_handover_planes")
 
     # Stack remaining slices
     for i, match in enumerate(tqdm(z_matches, desc="Stacking")):
@@ -1660,7 +1657,7 @@ def main() -> None:
                         n_surface_voxels += int((confidence < 0.5).sum())
                         if slice_id in lost_slices:
                             logger.info(
-                                "Slice %s: listed as losing its signal, slab above kept on %s voxels of the overlap",
+                                "Slice %s: flagged signal_lost, slab above kept on %s voxels of the overlap",
                                 slice_id,
                                 int((confidence < 0.5).sum()),
                             )

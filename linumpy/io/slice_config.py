@@ -57,6 +57,7 @@ CANONICAL_COLUMNS: list[str] = [
     "interpolation_failed",
     "interpolation_method_used",
     "interpolation_fallback_reason",
+    "signal_lost",
 ]
 
 TRUE_STRINGS = frozenset({"true", "1", "yes", "y", "t"})
@@ -314,3 +315,14 @@ def force_skip_slices(path: Path) -> set[str]:
         if not used or get_flag(row, "auto_excluded"):
             skip.add(sid)
     return skip
+
+
+def signal_lost_slices(path: Path) -> set[str]:
+    """Return slice IDs flagged ``signal_lost=true``: slabs that lose their signal below their first planes.
+
+    The flag is set by hand. Stacking keeps the slab above under such a slab
+    wherever the slab is much darker than it. A file without the column
+    flags no slice.
+    """
+    rows = read(path)
+    return {sid for sid, row in rows.items() if get_flag(row, "signal_lost")}

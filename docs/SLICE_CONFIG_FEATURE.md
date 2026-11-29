@@ -82,6 +82,7 @@ The schema is defined by `linumpy.io.slice_config.CANONICAL_COLUMNS` and is enfo
 | `interpolation_failed` | boolean | `linum-interpolate-missing-slice --finalise` | `true` if zmorph was attempted but hit a quality gate; no zarr was produced and the slot is a gap in the final volume. |
 | `interpolation_method_used` | string | `linum-interpolate-missing-slice --finalise` | Method actually used (`zmorph`, `weighted`, `average`). Empty when `interpolation_failed=true`. |
 | `interpolation_fallback_reason` | string | `linum-interpolate-missing-slice --finalise` | Reason zmorph hard-skipped (`low_overlap_ncc`, `no_foreground_planes`), or empty on success (including identity morph). |
+| `signal_lost` | boolean | by hand | `true` for a slab that loses its signal below its first planes (bright for a few planes, black below, where the slab above still shows the tissue). The stack keeps the slab above under such a slab wherever the slab is less than half as bright (needs `stack_surface_handover_planes`). No stage sets it, and it has no setting elsewhere: this column is the only place. |
 | `notes` | string | any stage | Free-form human-readable annotation. Stages append with `; ` separators. |
 
 > **Raw numeric metrics** (SSIM, edge score, variance ratio, NCC values, affine determinants, ...) are deliberately **not** in `slice_config.csv`. They live in per-slice JSON diagnostics and in the end-of-pipeline quality report.

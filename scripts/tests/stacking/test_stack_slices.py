@@ -288,3 +288,58 @@ def test_stack_hands_over_below_a_cut_face_that_dips(script_runner, tmp_path):
     followed = dark_fraction("followed.ome.zarr", "--surface_handover_planes", "12")
     assert plain > 0.002
     assert followed < 0.1 * plain
+
+
+def test_stack_keeps_the_slab_above_under_a_slab_flagged_signal_lost(script_runner, tmp_path):
+    """One slab is bright for five planes and black below on half of its area; slice_config flags it."""
+    import dask.array as da
+
+    from linumpy.io.zarr import read_omezarr, save_omezarr
+
+    block = _textured_block(110)
+    half = block.shape[2] // 2
+    slices_dir = tmp_path / "slices"
+    slices_dir.mkdir()
+    for index, top in enumerate((0, 20, 40)):
+        slab = block[top : top + 44].copy()
+        if index == 1:
+            slab[5:, :, :half] *= 0.1
+        save_omezarr(da.from_array(slab), slices_dir / f"slice_z{index:02d}.ome.zarr", (0.01, 0.01, 0.01))
+    shifts = tmp_path / "shifts_xy.csv"
+    shifts.write_text("fixed_id,moving_id,x_shift,y_shift,x_shift_mm,y_shift_mm,reliable\n0,1,0,0,0,0,1\n1,2,0,0,0,0,1\n")
+    plain_config = tmp_path / "plain.csv"
+    plain_config.write_text("slice_id,use\n00,true\n01,true\n02,true\n")
+    flagged_config = tmp_path / "flagged.csv"
+    flagged_config.write_text("slice_id,use,signal_lost\n00,true,\n01,true,true\n02,true,false\n")
+
+    def dark_fraction(name: str, *options: str) -> float:
+        out = tmp_path / name
+        ret = script_runner.run(
+            [
+                "linum-stack-slices-motor",
+                str(slices_dir),
+                str(shifts),
+                str(out),
+                "--use_expected_overlap",
+                "--no_xy_shift",
+                "--blend",
+                "--blend_cut_face_planes",
+                "8",
+                "--no-local_depth_gain",
+                "--surface_handover_planes",
+                "40",
+                *options,
+            ]
+        )
+        assert ret.success, ret.stderr
+        volume, _ = read_omezarr(out, level=0)
+        volume = np.asarray(volume[:])
+        # The overlap of the first two slabs, where the slab above still has the tissue.
+        overlap = (slice(26, 42), slice(None), slice(8, half - 8))
+        tissue = block[overlap] > 0.1
+        return float(((volume[overlap][tissue] / block[overlap][tissue]) < 0.5).mean())
+
+    plain = dark_fraction("plain.ome.zarr", "--slice_config", str(plain_config))
+    flagged = dark_fraction("flagged.ome.zarr", "--slice_config", str(flagged_config))
+    assert plain > 0.8
+    assert flagged < 0.05

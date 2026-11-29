@@ -210,3 +210,25 @@ def test_stamp_preserves_unknown_extra_columns(tmp_path: Path):
     rows = slice_config.read(path_out)
     assert rows["00"]["legacy_metric"] == "42.0"
     assert rows["00"]["interpolated"] == "true"
+
+
+def test_signal_lost_slices_reads_the_flag_and_survives_a_stamp(tmp_path: Path):
+    src = tmp_path / "slice_config.csv"
+    _write(
+        src,
+        ["slice_id", "use", "signal_lost"],
+        [
+            {"slice_id": "20", "use": "true", "signal_lost": ""},
+            {"slice_id": "21", "use": "true", "signal_lost": "true"},
+            {"slice_id": "22", "use": "true", "signal_lost": "false"},
+        ],
+    )
+    assert slice_config.signal_lost_slices(src) == {"21"}
+    # A stage that stamps another column keeps the flag.
+    out = tmp_path / "stamped.csv"
+    slice_config.stamp(src, out, "20", rehomed=True)
+    assert slice_config.signal_lost_slices(out) == {"21"}
+    # A file from before the column flags nothing.
+    old = tmp_path / "old.csv"
+    _write(old, ["slice_id", "use"], [{"slice_id": "21", "use": "true"}])
+    assert slice_config.signal_lost_slices(old) == set()
