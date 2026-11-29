@@ -1112,12 +1112,10 @@ process plan_common_space {
         ? "--refine_min_correlation ${params.common_space_refine_min_correlation}"
         : ""
 
-    // Emitted only when set, so other runs keep their cache.
-    def overrides_arg = params.common_space_shift_overrides ? " --shift_overrides ${params.common_space_shift_overrides}" : ""
     def lattice_arg = tile_lattice.name != 'NO_TILE_LATTICE' ? " --tile_lattice ${tile_lattice}" : ""
     """
     linum-align-mosaics-3d-from-shifts inputs shifts_xy.csv common_space --plan_only \
-        ${slice_config_arg} ${excluded_args} ${refine_arg} ${discrepancy_arg} ${min_corr_arg}${overrides_arg}${lattice_arg}
+        ${slice_config_arg} ${excluded_args} ${refine_arg} ${discrepancy_arg} ${min_corr_arg}${lattice_arg}
     mv common_space/* .
     """
 
@@ -1428,6 +1426,7 @@ process stack {
     path ("*_metrics.json"), optional: true, emit: metrics
     path ("z_matches.csv"), optional: true, emit: z_matches
     path ("stacking_decisions.csv"), optional: true, emit: stacking_decisions
+    path ("slice_config_stacked.csv"), optional: true, emit: slice_config
 
     script:
     def gpu_flag = params.use_gpu ? " --use_gpu" : " --no-use_gpu"

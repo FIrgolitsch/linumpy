@@ -496,6 +496,14 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "the legacy --force_skip_slices CSV. [%(default)s]",
     )
     p.add_argument(
+        "--slice_config_out",
+        default=None,
+        help="Write --slice_config again with what the stack decided for each slice:\n"
+        "depth_step_planes (planes from the cut face of the slab above to the cut face\n"
+        "of this slab), depth_step_source (measured, or the slicing interval and why)\n"
+        "and depth_planes_left_out (first planes of the slab that are not used).",
+    )
+    p.add_argument(
         "--load_min_zcorr",
         type=float,
         default=0.0,
@@ -879,6 +887,8 @@ def main() -> None:
     z_match_calls = 0
 
     measured_z_steps: dict = {}
+    # What was decided for the depth of each slab, for --slice_config_out.
+    depth_trace: dict = {}
     # Joints whose two slabs are known to show the same tissue pixel for pixel:
     # the depth was measured and the match found them within a few pixels in XY.
     aligned_joints: set = set()
@@ -990,6 +1000,7 @@ def main() -> None:
                     )
                     corr = float(np.median(step_info["scores"]))
                     measured_z_steps[slice_id] = step
+                    depth_trace[slice_id] = (step, "measured")
                     if max(abs(step_info["shift"][0]), abs(step_info["shift"][1])) <= 3.0:
                         aligned_joints.add(slice_id)
                 else:
@@ -1000,6 +1011,15 @@ def main() -> None:
                         interval_voxels,
                         step_info["steps"],
                     )
+                    depth_trace[slice_id] = (interval_voxels, f"interval ({step_info['reason']})")
+            elif id_step > 1:
+                missing = id_step - 1
+                depth_trace[slice_id] = (
+                    interval_voxels * id_step,
+                    f"interval ({missing} slice{'s' if missing > 1 else ''} missing above)",
+                )
+            else:
+                depth_trace[slice_id] = (interval_voxels, "interval")
             if id_step > 1:
                 logger.info(
                     "Slice %s→%s: missing-slice gap (id_step=%s), expected overlap=%s vx (negative = empty Z, not glued)",
@@ -1756,6 +1776,24 @@ def main() -> None:
     if args.output_stacking_decisions:
         decisions_df.to_csv(args.output_stacking_decisions, index=False)
         logger.info("Stacking decisions saved to %s", args.output_stacking_decisions)
+
+    if args.slice_config_out:
+        if not args.slice_config or not Path(args.slice_config).exists():
+            p.error("--slice_config_out needs --slice_config")
+        left_out = {match["moving_id"]: int(match.get("moving_z_start", 0) or 0) for match in z_matches}
+        slice_config_io.stamp_many(
+            Path(args.slice_config),
+            Path(args.slice_config_out),
+            {
+                sid: {
+                    "depth_step_planes": int(step),
+                    "depth_step_source": source,
+                    "depth_planes_left_out": left_out.get(sid, 0),
+                }
+                for sid, (step, source) in depth_trace.items()
+            },
+        )
+        logger.info("Slice config with the depth of %s slabs saved to %s", len(depth_trace), args.slice_config_out)
 
     # Remove the depth trend inside each slab. Does not move tissue.
     if args.local_depth_gain:

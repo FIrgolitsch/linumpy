@@ -343,3 +343,56 @@ def test_stack_keeps_the_slab_above_under_a_slab_flagged_signal_lost(script_runn
     flagged = dark_fraction("flagged.ome.zarr", "--slice_config", str(flagged_config))
     assert plain > 0.8
     assert flagged < 0.05
+
+
+def test_stack_writes_its_depth_decisions_into_the_slice_config(script_runner, tmp_path):
+    """Three slabs, the second one missing: the copy of slice_config says how deep each slab was put and why."""
+    import dask.array as da
+
+    from linumpy.io import slice_config as slice_config_io
+    from linumpy.io.zarr import save_omezarr
+
+    block = _textured_block(130)
+    slices_dir = tmp_path / "slices"
+    slices_dir.mkdir()
+    for index, top in ((0, 0), (1, 23), (3, 63)):
+        save_omezarr(da.from_array(block[top : top + 44]), slices_dir / f"slice_z{index:02d}.ome.zarr", (0.01, 0.01, 0.01))
+    shifts = tmp_path / "shifts_xy.csv"
+    shifts.write_text("fixed_id,moving_id,x_shift,y_shift,x_shift_mm,y_shift_mm,reliable\n0,1,0,0,0,0,1\n1,3,0,0,0,0,1\n")
+    config = tmp_path / "slice_config.csv"
+    config.write_text("slice_id,use,notes\n00,true,first\n01,true,\n02,false,lost\n03,true,\n")
+    stamped = tmp_path / "slice_config_stacked.csv"
+    ret = script_runner.run(
+        [
+            "linum-stack-slices-motor",
+            str(slices_dir),
+            str(shifts),
+            str(tmp_path / "stack.ome.zarr"),
+            "--use_expected_overlap",
+            "--no_xy_shift",
+            "--blend",
+            "--no-local_depth_gain",
+            "--z_step_from_structure",
+            "--z_step_search_vox",
+            "8",
+            "--slice_config",
+            str(config),
+            "--slice_config_out",
+            str(stamped),
+        ]
+    )
+    assert ret.success, ret.stderr
+    rows = slice_config_io.read(stamped)
+    # The input rows are kept as they were.
+    assert rows["00"]["notes"] == "first"
+    assert rows["02"]["use"] == "false"
+    # The first slab has no slab above; the excluded one was not stacked.
+    assert rows["00"]["depth_step_planes"] == ""
+    assert rows["02"]["depth_step_planes"] == ""
+    # Slab 1 lies 23 planes under slab 0 and was measured.
+    assert rows["01"]["depth_step_planes"] == "23"
+    assert rows["01"]["depth_step_source"] == "measured"
+    assert rows["01"]["depth_planes_left_out"] == "0"
+    # Slab 3 follows a missing slab: two intervals, not measured.
+    assert rows["03"]["depth_step_planes"] == "40"
+    assert rows["03"]["depth_step_source"] == "interval (1 slice missing above)"

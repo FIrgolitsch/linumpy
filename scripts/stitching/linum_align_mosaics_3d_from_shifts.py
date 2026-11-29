@@ -37,8 +37,10 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--slice_config",
         default=None,
-        help="Optional slice configuration file (.csv) to filter slices.\n"
-        "Expected columns: slice_id, use (true/false), notes (optional)",
+        help="Optional slice configuration file (.csv). Its use column filters the slices.\n"
+        "A row with shift_override_from, shift_override_x_mm and shift_override_y_mm fixes\n"
+        "the shift from that slice to the slice of the row: the transition takes these\n"
+        "values and counts as reliable, so --refine_unreliable does not estimate it again.",
     )
 
     p.add_argument(
@@ -88,16 +90,6 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "to accept an image-based refinement. 0 = accept all (default).\n"
         "Recommended: 0.15-0.3. Rejects refinements where the phase correlation\n"
         "quality is too low, indicating an unreliable shift estimate.",
-    )
-
-    p.add_argument(
-        "--shift_overrides",
-        default=None,
-        help="CSV with columns fixed_id, moving_id, x_shift_mm, y_shift_mm. The listed\n"
-        "transitions take these shifts and are treated as reliable, so --refine_unreliable\n"
-        "does not estimate them again. Use it to keep the slab placement of an earlier run:\n"
-        "the image-based estimate is accepted or dropped on a correlation threshold, and a\n"
-        "change upstream can flip that decision and move every slab after it.",
     )
 
     p.add_argument(
@@ -436,13 +428,16 @@ def main() -> None:
             shifts_df, excluded_slice_ids=excluded, mode=args.excluded_slice_mode, window=args.excluded_slice_window
         )
 
-    # Shifts fixed by the caller come first: they are not estimated again.
-    if args.shift_overrides:
-        overrides_path = Path(args.shift_overrides)
-        if not overrides_path.exists():
-            parser.error(f"Shift overrides file not found: {overrides_path}")
-        n_overridden = apply_shift_overrides(shifts_df, pd.read_csv(overrides_path))
-        print(f"Using {n_overridden} shift overrides from {overrides_path}")
+    # Shifts fixed by hand in slice_config come first: they are not estimated again.
+    if args.slice_config and Path(args.slice_config).exists():
+        overrides = slice_config_io.shift_overrides(Path(args.slice_config))
+        if overrides:
+            n_overridden = apply_shift_overrides(shifts_df, pd.DataFrame(overrides))
+            print(f"Using {n_overridden} of {len(overrides)} shift overrides from {args.slice_config}")
+            if n_overridden < len(overrides):
+                listed = {(int(o["fixed_id"]), int(o["moving_id"])) for o in overrides}
+                present = set(zip(shifts_df["fixed_id"].astype(int), shifts_df["moving_id"].astype(int), strict=True))
+                parser.error(f"Shift overrides name transitions that are not in the shifts file: {sorted(listed - present)}")
 
     # Refine unreliable transitions with image-based registration if requested
     n_unreliable_total = 0

@@ -232,3 +232,46 @@ def test_signal_lost_slices_reads_the_flag_and_survives_a_stamp(tmp_path: Path):
     old = tmp_path / "old.csv"
     _write(old, ["slice_id", "use"], [{"slice_id": "21", "use": "true"}])
     assert slice_config.signal_lost_slices(old) == set()
+
+
+def test_shift_overrides_reads_complete_rows_and_refuses_partial_ones(tmp_path: Path):
+    header = ["slice_id", "use", "shift_override_from", "shift_override_x_mm", "shift_override_y_mm", "shift_override_source"]
+    src = tmp_path / "slice_config.csv"
+    _write(
+        src,
+        header,
+        [
+            {"slice_id": "33", "use": "true"},
+            {
+                "slice_id": "34",
+                "use": "true",
+                "shift_override_from": "33",
+                "shift_override_x_mm": "0.13207",
+                "shift_override_y_mm": "-0.07637",
+                "shift_override_source": "measured on the slabs",
+            },
+        ],
+    )
+    assert slice_config.shift_overrides(src) == [
+        {"fixed_id": 33, "moving_id": 34, "x_shift_mm": 0.13207, "y_shift_mm": -0.07637}
+    ]
+    # A file from before the columns has no override.
+    old = tmp_path / "old.csv"
+    _write(old, ["slice_id", "use"], [{"slice_id": "34", "use": "true"}])
+    assert slice_config.shift_overrides(old) == []
+    # Half an override is an error, not a silent zero.
+    partial = tmp_path / "partial.csv"
+    _write(partial, header, [{"slice_id": "34", "use": "true", "shift_override_x_mm": "0.1"}])
+    with pytest.raises(ValueError, match="slice 34"):
+        slice_config.shift_overrides(partial)
+    bad = tmp_path / "bad.csv"
+    row: dict[str, object] = {
+        "slice_id": "34",
+        "use": "true",
+        "shift_override_from": "33",
+        "shift_override_x_mm": "a",
+        "shift_override_y_mm": "0",
+    }
+    _write(bad, header, [row])
+    with pytest.raises(ValueError, match="not numeric"):
+        slice_config.shift_overrides(bad)

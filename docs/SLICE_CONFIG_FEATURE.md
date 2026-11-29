@@ -83,6 +83,11 @@ The schema is defined by `linumpy.io.slice_config.CANONICAL_COLUMNS` and is enfo
 | `interpolation_method_used` | string | `linum-interpolate-missing-slice --finalise` | Method actually used (`zmorph`, `weighted`, `average`). Empty when `interpolation_failed=true`. |
 | `interpolation_fallback_reason` | string | `linum-interpolate-missing-slice --finalise` | Reason zmorph hard-skipped (`low_overlap_ncc`, `no_foreground_planes`), or empty on success (including identity morph). |
 | `signal_lost` | boolean | by hand | `true` for a slab that loses its signal below its first planes (bright for a few planes, black below, where the slab above still shows the tissue). The stack keeps the slab above under such a slab wherever the slab is less than half as bright (needs `stack_surface_handover_planes`). No stage sets it, and it has no setting elsewhere: this column is the only place. |
+| `shift_override_from`, `shift_override_x_mm`, `shift_override_y_mm` | int, float, float | by hand | Fixes the placement of this slab: the shift from slice `shift_override_from` to this slice is set to these values (mm, as in `shifts_xy.csv`) and counts as reliable, so it is not estimated again. All three are needed. Read by `linum-align-mosaics-3d-from-shifts`; this replaces the former `common_space_shift_overrides` file. |
+| `shift_override_source` | string | by hand | Where the override comes from (a measurement, an earlier run). Not read by any stage. |
+| `depth_step_planes` | int | `linum-stack-slices-motor` (in `slice_config_stacked.csv`) | Planes from the cut face of the slab above to the cut face of this slab, as stacked. Empty for the first slab and for slices that were not stacked. |
+| `depth_step_source` | string | `linum-stack-slices-motor` | `measured`, or `interval (...)` with the reason the slicing interval was kept (`planes disagree`, `weak match`, `edge of search`, `1 slice missing above`). |
+| `depth_planes_left_out` | int | `linum-stack-slices-motor` | First planes of the slab that are not used, because the slab starts above the interval. |
 | `notes` | string | any stage | Free-form human-readable annotation. Stages append with `; ` separators. |
 
 > **Raw numeric metrics** (SSIM, edge score, variance ratio, NCC values, affine determinants, ...) are deliberately **not** in `slice_config.csv`. They live in per-slice JSON diagnostics and in the end-of-pipeline quality report.
@@ -597,7 +602,7 @@ nextflow run soct_3d_reconst.nf \
 
 ### Inspecting the final audit trail
 
-After a run, `${params.output}/slice_config_final.csv` contains the full per-slice trail: quality, galvo, rehoming, auto-exclusion, and interpolation flags. Combined with the pipeline report and per-slice JSON diagnostics it tells the complete story of what happened to each slice.
+After a run, `${params.output}/slice_config_final.csv` contains the full per-slice trail: quality, galvo, rehoming, auto-exclusion, and interpolation flags. The stack publishes its own copy as `${params.output}/stack/slice_config_stacked.csv`, with the flags set by hand (`signal_lost`, the shift overrides) and the depth at which each slab was stacked; it is written on every run, also when no slice is interpolated. Combined with the pipeline report and per-slice JSON diagnostics it tells the complete story of what happened to each slice.
 
 ---
 

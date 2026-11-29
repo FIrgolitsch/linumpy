@@ -298,7 +298,8 @@ class Helpers {
 
     /** Drives per-slice use/auto_excluded → motor-only fallback in stack. */
     static String stackSliceConfigArg(slice_config) {
-        return slice_config.name != 'NO_SLICE_CONFIG' ? " --slice_config ${slice_config}" : ''
+        // The stack writes the file again with its depth decision for each slab.
+        return slice_config.name != 'NO_SLICE_CONFIG' ? " --slice_config ${slice_config} --slice_config_out slice_config_stacked.csv" : ''
     }
 
     /**

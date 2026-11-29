@@ -58,6 +58,13 @@ CANONICAL_COLUMNS: list[str] = [
     "interpolation_method_used",
     "interpolation_fallback_reason",
     "signal_lost",
+    "shift_override_from",
+    "shift_override_x_mm",
+    "shift_override_y_mm",
+    "shift_override_source",
+    "depth_step_planes",
+    "depth_step_source",
+    "depth_planes_left_out",
 ]
 
 TRUE_STRINGS = frozenset({"true", "1", "yes", "y", "t"})
@@ -326,3 +333,41 @@ def signal_lost_slices(path: Path) -> set[str]:
     """
     rows = read(path)
     return {sid for sid, row in rows.items() if get_flag(row, "signal_lost")}
+
+
+def shift_overrides(path: Path) -> list[dict[str, float | int]]:
+    """Return the slab placements that are fixed by hand, one per flagged row.
+
+    A row with ``shift_override_x_mm`` and ``shift_override_y_mm`` fixes the
+    shift from slice ``shift_override_from`` to the slice of the row. The
+    result has the columns of a shifts file: ``fixed_id``, ``moving_id``,
+    ``x_shift_mm``, ``y_shift_mm``. A file without the columns gives an empty
+    list.
+
+    Raises
+    ------
+    ValueError
+        When a row gives only part of an override, or a value that is not a
+        number.
+    """
+    found: list[dict[str, float | int]] = []
+    for sid, row in read(path).items():
+        cells = {key: str(row.get(f"shift_override_{key}", "") or "").strip() for key in ("from", "x_mm", "y_mm")}
+        if not any(cells.values()):
+            continue
+        if not all(cells.values()):
+            msg = f"slice {sid}: a shift override needs shift_override_from, shift_override_x_mm and shift_override_y_mm"
+            raise ValueError(msg)
+        try:
+            found.append(
+                {
+                    "fixed_id": int(float(cells["from"])),
+                    "moving_id": int(sid),
+                    "x_shift_mm": float(cells["x_mm"]),
+                    "y_shift_mm": float(cells["y_mm"]),
+                }
+            )
+        except ValueError as error:
+            msg = f"slice {sid}: shift override is not numeric ({cells})"
+            raise ValueError(msg) from error
+    return found
