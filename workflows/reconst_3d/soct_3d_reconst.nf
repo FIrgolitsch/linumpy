@@ -1062,7 +1062,9 @@ process detect_rehoming_events {
 
     output:
     path "shifts_xy_clean.csv", emit: corrected_shifts
-    path "slice_config.csv", optional: true, emit: slice_config
+    // Not named like the input: the input is staged as a link under its own
+    // name, and an output of that name replaces it in the work folder.
+    path "slice_config_rehomed.csv", optional: true, emit: slice_config
     path "diagnostics/*", optional: true, emit: diagnostics
     path "*_metrics.json", optional: true, emit: metrics
 
@@ -1073,7 +1075,7 @@ process detect_rehoming_events {
     def tile_tol_arg = (params.tile_fov_mm && params.tile_fov_tolerance != null) ? "--tile_fov_tolerance ${params.tile_fov_tolerance}" : ""
     def max_shift_arg = params.rehoming_max_shift_mm ? "--max_shift_mm ${params.rehoming_max_shift_mm}" : ""
     def sc_args = slice_config_in.name != 'NO_SLICE_CONFIG'
-        ? "--slice_config_in ${slice_config_in} --slice_config_out slice_config.csv"
+        ? "--slice_config_in ${slice_config_in} --slice_config_out slice_config_rehomed.csv"
         : ""
     """
     linum-detect-rehoming ${shifts_csv} shifts_xy_clean.csv \
@@ -1358,19 +1360,20 @@ process auto_exclude_slices {
     path slice_config_in
 
     output:
-    path "slice_config.csv", emit: slice_config
+    // Not named like the input, see detect_rehoming_events.
+    path "slice_config_auto_excluded.csv", emit: slice_config
     path "*_metrics.json", optional: true, emit: metrics
 
     script:
     """
-    linum-auto-exclude-slices transforms ${slice_config_in} slice_config.csv \
+    linum-auto-exclude-slices transforms ${slice_config_in} slice_config_auto_excluded.csv \
         --consecutive_threshold ${params.auto_exclude_consecutive} \
         --z_corr_threshold ${params.auto_exclude_z_corr}
     """
 
     stub:
     """
-    printf 'slice_id,use\n' > slice_config.csv
+    printf 'slice_id,use\n' > slice_config_auto_excluded.csv
     """
 }
 
