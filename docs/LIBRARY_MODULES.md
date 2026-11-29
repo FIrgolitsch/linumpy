@@ -17,6 +17,7 @@ linumpy/
 │                    #   vignette, intensity conversion
 ├── io/              # OME-Zarr I/O, slice-config, ThorLabs raw, test data
 ├── metrics/         # PipelineMetrics + per-step metric collectors
+├── report/          # The report of a reconstruction run (collect, findings, charts, page)
 ├── microscope/      # OCT-specific helpers
 ├── mosaic/          # mosaic-grid layout, motor positions, stacking,
 │                    #   interpolation, blending, discovery

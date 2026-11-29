@@ -889,6 +889,8 @@ def main() -> None:
     measured_z_steps: dict = {}
     # What was decided for the depth of each slab, for --slice_config_out.
     depth_trace: dict = {}
+    # What the depth match found at each joint, measured or not, for the stacking decisions table.
+    z_step_details: dict = {}
     # Joints whose two slabs are known to show the same tissue pixel for pixel:
     # the depth was measured and the match found them within a few pixels in XY.
     aligned_joints: set = set()
@@ -978,6 +980,14 @@ def main() -> None:
                     tissue_threshold=args.blend_tissue_threshold,
                     workers=structure_workers,
                 )
+                z_step_details[slice_id] = {
+                    "z_step": step if step is not None else interval_voxels,
+                    "z_step_reason": step_info["reason"],
+                    "z_step_slope": round(float(step_info["slope"]), 3) if np.isfinite(step_info["slope"]) else "",
+                    "z_step_residual": round(float(step_info["residual"]), 3) if np.isfinite(step_info["residual"]) else "",
+                    "z_step_score": round(float(np.median(step_info["scores"])), 4) if step_info["scores"] else "",
+                    "z_step_shift_px": round(float(np.hypot(*step_info["shift"])), 2),
+                }
                 if step is not None:
                     # A slab that starts above the interval has planes the slab
                     # above already covers down to the interval: its surface was
@@ -1770,6 +1780,21 @@ def main() -> None:
                 "overlap_voxels": match["overlap_voxels"],
                 "blend_overlap_voxels": match.get("blend_overlap_voxels", match["overlap_voxels"]),
                 "correlation": round(match["correlation"], 4),
+                # The depth match of the joint: the step between the two cut faces that was
+                # applied, why it was not measured when it was not, and the line the planes lie on.
+                "moving_z_start": match.get("moving_z_start", 0) or 0,
+                **{
+                    key: z_step_details.get(sid, {}).get(key, "")
+                    for key in (
+                        "z_step",
+                        "z_step_reason",
+                        "z_step_slope",
+                        "z_step_residual",
+                        "z_step_score",
+                        "z_step_shift_px",
+                    )
+                },
+                "signal_lost": sid in lost_slices,
             }
         )
     decisions_df = pd.DataFrame(decisions)

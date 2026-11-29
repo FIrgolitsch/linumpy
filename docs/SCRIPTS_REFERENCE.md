@@ -1055,25 +1055,35 @@ linum-screenshot-omezarr-annotated <input.ome.zarr> <output.png> \
 
 ### linum-generate-pipeline-report
 
-Generate a quality report from pipeline metrics. Aggregates metrics JSON files from all processing steps and produces an HTML or text report.
+Write the report of a 3D reconstruction run: what came out, what to look at, how each slice did at each stage, and how the run was made. It reads the small files the pipeline steps write and opens no volume. The pipeline runs it as its last step; by hand it remakes a report from a published output folder.
 
 ```bash
-# Generate HTML report (default)
+# The page with the pictures of every slice
+linum-generate-pipeline-report <pipeline_output_dir> report.zip
+
+# One file, pictures of the whole volume only
 linum-generate-pipeline-report <pipeline_output_dir> report.html
 
-# Generate text report
-linum-generate-pipeline-report <pipeline_output_dir> report.txt --format text
-
-# Verbose report with all metric details
-linum-generate-pipeline-report <pipeline_output_dir> report.html --verbose
-
-# Custom title
-linum-generate-pipeline-report <pipeline_output_dir> report.html --title "My Pipeline Report"
+# The findings as text
+linum-generate-pipeline-report <pipeline_output_dir> findings.txt
 ```
 
 **Parameters:**
 | Parameter | Default | Description |
 |-----------|---------|-------------|
+| `input_dir` | (required) | Published output folder of the run, or the folder the workflow staged |
+| `output_report` | (required) | Report to write (`.zip`, `.html` or `.txt`) |
+| `--format` | `auto` | `zip`, `html`, `text`, or `auto` (follows the file name) |
+| `--subject` | from the stack's file names | Subject name |
+| `--title` | subject name | Title of the page |
+| `--slice_config` | `<input_dir>/slice_config.csv` if present | The slice list the stack used: slices left out and per-slice flags |
+| `--run_json` | read from `README/readme.txt` | Parameters and run facts written by the workflow |
+| `--trace` | `<input_dir>/pipeline_info/trace.txt` | Nextflow trace file |
+| `--pipeline_config` | the one next to the installed linumpy | The pipeline's `nextflow.config`, for the default of each parameter |
+| `--no_images` | off | Leave the pictures of the slices out of a zip report |
+| `--workers` | thread budget, at most 8 | Pictures encoded at the same time |
+
+-----------|---------|-------------|
 | `input_dir` | (required) | Directory containing pipeline output with metrics files |
 | `output_report` | (required) | Output report file (.html or .txt) |
 | `--format` | `auto` | Output format: `html`, `text`, or `auto` (infer from extension) |

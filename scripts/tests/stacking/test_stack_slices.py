@@ -169,9 +169,22 @@ def test_stack_places_each_slab_at_its_measured_depth(script_runner, tmp_path):
             "--z_step_from_structure",
             "--z_step_search_vox",
             "8",
+            "--output_stacking_decisions",
+            str(tmp_path / "decisions.csv"),
         ]
     )
     assert ret.success, ret.stderr
+
+    # The table of decisions says, per joint, the step between the cut faces and how it was set.
+    import csv
+
+    with (tmp_path / "decisions.csv").open(newline="") as handle:
+        decisions = {int(row["slice_id"]): row for row in csv.DictReader(handle)}
+    assert [int(decisions[sid]["z_step"]) for sid in (1, 2, 3)] == [17, 23, 20]
+    assert int(decisions[1]["moving_z_start"]) == 3 and int(decisions[2]["moving_z_start"]) == 0
+    assert all(decisions[sid]["overlap_source"] == "structure" and decisions[sid]["z_step_reason"] == "" for sid in (1, 2, 3))
+    assert all(0.7 <= float(decisions[sid]["z_step_slope"]) <= 1.3 for sid in (1, 2, 3))
+    assert decisions[1]["signal_lost"] == "False"
 
     # The second slab starts three planes above the interval: those planes are
     # left out and it is handed over at the interval. The others start at

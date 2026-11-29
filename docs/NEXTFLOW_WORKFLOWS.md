@@ -524,9 +524,8 @@ tight image-based registration.
 | `common_space_preview` | `false` | Generate common space alignment previews |
 | `rehoming_diagnostics` | `false` | Save `rehoming_report.json` + `rehoming_plot.png` |
 | `interpolation_preview` | `false` | Generate interpolated slice previews |
-| `generate_report` | `true` | Generate HTML quality report after stacking |
-| `report_verbose` | `false` | Include detailed per-slice metrics in report |
-| `report_format` | `'zip'` | `'html'` (lightweight) or `'zip'` (HTML + bundled previews) |
+| `generate_report` | `true` | Write the report of the run as its last step (see [The report of a run](PIPELINE_OVERVIEW.md#the-report-of-a-run)) |
+| `report_format` | `'zip'` | `'zip'`: the page with the pictures of every slice. `'html'`: one file, pictures of the whole volume only |
 | `annotated_label_every` | `1` | Label every Nth slice in annotated preview (1 = all slices) |
 | `annotated_show_lines` | `false` | Draw slice boundary lines on annotated preview |
 
@@ -614,7 +613,7 @@ output/
 │   ├── refined_stitch/
 │   ├── motor_only_stack/
 │   └── stitch_comparison/
-└── {subject}_quality_report.html       # Only when generate_report = true
+└── {subject}_quality_report.zip        # Only when generate_report = true
 ```
 
 ---

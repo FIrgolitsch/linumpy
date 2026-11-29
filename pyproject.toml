@@ -282,6 +282,10 @@ convention = "numpy"
 "linumpy/registration/*.py" = ["N803", "N806", "E501"]
 "linumpy/gpu/*.py" = ["N803", "N806", "E741"]
 "linumpy/io/zarr.py" = ["E501"]
+# The report page is written as HTML, CSS and JavaScript in string templates,
+# whose lines do not break where Python lines do.
+"linumpy/report/page.py" = ["E501"]
+"linumpy/report/render.py" = ["E501"]
 # Diagnostic shell snippets have intentionally long template strings;
 # CUDA library detection uses os.path for system-level path traversal
 "linumpy/diagnostics/pipeline.py" = ["E501", "PTH"]

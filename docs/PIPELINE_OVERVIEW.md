@@ -698,62 +698,75 @@ nextflow run soct_3d_reconst.nf \
 
 ---
 
-## Quality Metrics and Reporting
+## The report of a run
 
-The pipeline automatically collects quality metrics at each processing step to help identify potential issues. At the end of the run, a comprehensive HTML report is generated.
+The last step of the pipeline writes `{subject}_quality_report.zip`: one HTML
+page with the pictures of every slice. It is built from the small files the
+steps write (metrics, tables, previews, parameters, the Nextflow trace). No
+volume is opened, and it takes a few seconds.
 
-### Collected Metrics
+### What the page shows
 
-| Step | Metrics Collected |
-|------|-------------------|
-| **XY Transform Estimation** | Tile pairs used, transform matrix, estimated overlap, RMS residual |
-| **Crop Interface** | Interface depth (voxels/µm), crop indices, interface quality |
-| **PSF Compensation** | PSF max, peak depth, agarose coverage, profile quality |
-| **Normalize Intensities** | Agarose coverage, Otsu threshold, background stats |
-| **Pairwise Registration** | Registration error, translation (x/y), rotation, z-drift |
-| **Stack Slices** | Total depth, mean/std z-offsets, z-offset range |
+| Section | Content |
+|---------|---------|
+| **Result** | Size of the volume, slices used and left out, joints with a measured depth, the stacked volume and the atlas alignment as pictures |
+| **What to look at** | The short list of slices and joints that stand out, each with what was seen and what it usually means |
+| **Slices** | One row per slab with its values at every stage; a click opens the pictures of that slice |
+| **Tiles** | The lattice the tiles are placed on, the correction each seam needed, the seam match after the illumination correction |
+| **Depth profile** | The plane where the tissue surface was found, and brightness against depth for every slab |
+| **Intensity** | The agarose level and the share of agarose per slice |
+| **Placement** | The position of each slab from the stage, what the registration still finds between slabs, the slant inside the slabs |
+| **Depth** | The depth step into each slab, measured or not, against the slicing interval |
+| **Atlas** | Before and after the atlas alignment, and the rotation it found |
+| **Run** | Task time by step, the settings that differ from the pipeline defaults, the command and the version |
 
-### Quality Thresholds
+A chart mark, a row of the slice table and the pictures of the same slice
+lead to one another: click a point of a chart to open that slice.
 
-Metrics are automatically evaluated against configurable thresholds:
+### How a value is judged
 
-- **OK** (green): Value within acceptable range
-- **Warning** (yellow): Value approaching problematic range
-- **Error** (red): Value indicates likely issue
+The metrics files carry a status per value, from fixed thresholds
+(`linumpy.metrics.PipelineMetrics.DEFAULT_THRESHOLDS`). The report does not use
+them: they were set on other data and flag most slices of a healthy run. A
+per-slice value is compared with the other slices of the same brain (more than
+five robust standard deviations from the median, and more than a floor set per
+value), and a joint with the slicing interval. "Look at this" marks what
+usually shows in the volume; a note is context. The rules are in
+`linumpy/report/findings.py`.
 
-### Report Parameters
+### Parameters
 
 | Parameter | Default | Description |
 |-----------|---------|-------------|
-| `generate_report` | `true` | Generate quality report at end of pipeline |
-| `report_verbose` | `false` | Include detailed per-file metrics |
+| `generate_report` | `true` | Write the report as the last step of the run |
+| `report_format` | `'zip'` | `'zip'`: the page with the pictures of every slice. `'html'`: one file, pictures of the whole volume only |
 
-### Generating Reports Manually
+The report step runs in every run, also on `-resume`: it carries the facts of
+the run that made it.
 
-You can regenerate reports from existing metrics files:
+### Making a report by hand
+
+The same command reads the published output folder of a run:
 
 ```bash
-# HTML report (recommended)
-linum-generate-pipeline-report /path/to/pipeline/output report.html --format html
-
-# Text report
-linum-generate-pipeline-report /path/to/pipeline/output report.txt --format text
-
-# Verbose report with all details
-linum-generate-pipeline-report /path/to/pipeline/output report.html --verbose
+linum-generate-pipeline-report /path/to/output report.zip
+linum-generate-pipeline-report /path/to/output report.html     # one file, volume pictures only
+linum-generate-pipeline-report /path/to/output findings.txt    # the findings as text
 ```
 
-### Interpreting the Report
+A published folder can hold files of earlier runs. The report keeps the
+per-slice files of the slices in this run's placement plan only. It cannot
+know which slices were left out unless it is given the slice list
+(`--slice_config`).
 
-1. **Summary Section**: Shows overall status (OK/Warnings/Errors) and counts
-2. **Per-Step Sections**: Statistics and issues for each pipeline step
-3. **Warnings/Errors**: Specific metrics that exceeded thresholds
+### Adding something to the report
 
-Common issues indicated by metrics:
-- High registration error → Check slice alignment
-- Large z-offset variance → Inconsistent slice thickness or registration problems
-- Low mask coverage → Segmentation issues or sparse tissue
-- High translation magnitude → Significant sample drift between slices
+- A value a step already writes to its metrics file: add a column to the slice
+  table or a chart in `linumpy/report/render.py`.
+- A new file: add its pattern to `linumpy/report/collect.py`, and hand the file
+  to `generate_report` in the workflow. The process stages its inputs in the
+  layout of the published folder, which is the layout the collector reads.
+- A new rule: add a function to `linumpy/report/findings.py`.
 
 ---
 
@@ -857,5 +870,5 @@ output/
 │   ├── refined_stitch/
 │   ├── motor_only_stack/
 │   └── stitch_comparison/
-└── {subject}_quality_report.html     # Quality report (when generate_report = true)
+└── {subject}_quality_report.zip      # Report of the run (when generate_report = true)
 ```

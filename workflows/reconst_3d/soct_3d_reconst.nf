@@ -166,8 +166,22 @@ workflow {
         file(slice_config_path).exists() ? file(slice_config_path) : file('NO_SLICE_CONFIG')
     )
 
+    // What each step leaves for the report. A step that is switched off leaves
+    // an empty channel, and its section of the report is left out.
+    report_shifts = channel.empty()
+    report_illum = channel.empty()
+    report_lattice = channel.empty()
+    report_stitch_previews = channel.empty()
+    report_beam = channel.empty()
+    report_beam_profiles = channel.empty()
+    report_slant = channel.empty()
+    report_common_previews = channel.empty()
+    report_optional = channel.empty()
+    report_atlas = channel.empty()
+
     if (params.analyze_shifts) {
         analyze_shifts(shifts_xy)
+        report_shifts = analyze_shifts.out.flatten()
     }
 
     // Stage 1: Preprocessing
@@ -196,6 +210,7 @@ workflow {
         if (params.fix_illum_backend == 'linum-basic') {
             fix_illumination_basic(illum_input)
             illum_corrected = fix_illumination_basic.out.corrected
+            report_illum = fix_illumination_basic.out.diagnostics.mix(fix_illumination_basic.out.figures.flatten())
         } else {
             illum_corrected = fix_illumination(illum_input)
         }
@@ -208,6 +223,7 @@ workflow {
         pooled_mosaics = illum_fixed.map { _id, p -> p }.collect()
         estimate_global_transform(pooled_mosaics, slice_config_channel)
         stitch_inputs = illum_fixed.combine(estimate_global_transform.out.transform)
+        report_lattice = estimate_global_transform.out.diagnostics
     }
     else {
         // Value channel so the placeholder can fan out to every per-slice tuple.
@@ -219,6 +235,7 @@ workflow {
 
     if (params.stitch_preview) {
         generate_stitch_preview(stitched_slices)
+        report_stitch_previews = generate_stitch_preview.out
     }
 
     // Stage 3: Corrections
@@ -233,10 +250,13 @@ workflow {
                 .combine(pool_beam_profile.out.pooled)
         )
         psf_corrected = apply_beam_profile.out.corrected
+        report_beam = apply_beam_profile.out.metrics.mix(pool_beam_profile.out.pooled)
+        report_beam_profiles = estimate_beam_profile.out.profile.map { _slice_id, profile -> profile }
     }
     else if (params.compensate_psf_enabled) {
         beam_profile_correction(stitched_slices)
         psf_corrected = beam_profile_correction.out.corrected
+        report_beam = beam_profile_correction.out.metrics
     }
     else {
         psf_corrected = stitched_slices
@@ -263,6 +283,7 @@ workflow {
         detect_rehoming_input = shifts_xy.combine(current_slice_config)
         detect_rehoming_events(detect_rehoming_input)
         aligned_shifts = detect_rehoming_events.out.corrected_shifts
+        report_optional = report_optional.mix(detect_rehoming_events.out.metrics)
         if (has_slice_config) {
             current_slice_config = detect_rehoming_events.out.slice_config
         }
@@ -316,6 +337,7 @@ workflow {
             .collect()
         estimate_slab_slant(slant_mosaics, plan_common_space.out.plan)
         slab_slant = estimate_slab_slant.out.slant
+        report_slant = estimate_slab_slant.out.slant
     }
     else {
         slab_slant = channel.value(file('NO_SLAB_SLANT'))
@@ -330,6 +352,7 @@ workflow {
             .flatten()
             .map { f -> Helpers.toSliceTuple(f) }
         generate_common_space_preview(preview_input)
+        report_common_previews = generate_common_space_preview.out
     }
 
     // Stage 5: Missing Slice Interpolation (optional).
@@ -464,6 +487,7 @@ workflow {
     if (params.auto_exclude_enabled && has_slice_config) {
         auto_exclude_slices(transforms_for_stack, current_slice_config)
         stack_slice_config = auto_exclude_slices.out.slice_config
+        report_optional = report_optional.mix(auto_exclude_slices.out.metrics)
     }
 
     // Build stack_input with `merge` (preserves list-vs-file structure of each
@@ -496,15 +520,40 @@ workflow {
         final_stack_output = stack_output
     }
 
-    // Stage 9: Report Generation (optional)
-    if (params.generate_report) {
-        generate_report(final_stack_output, subject_name)
-    }
-
-    // Stage 10: Atlas Registration (optional)
+    // Stage 9: Atlas Registration (optional)
     if (params.align_to_ras_enabled) {
         log.info("Registering to Allen Mouse Brain Atlas (RAS alignment)")
         align_to_ras(final_stack_output, subject_name)
+        report_atlas = align_to_ras.out.transform.mix(align_to_ras.out.preview, align_to_ras.out.orientation_preview)
+    }
+
+    // Stage 10: Report (optional). The last step: it shows the atlas alignment
+    // too. Every file it reads is an output of the step that wrote it, handed
+    // over here, so the report shows this run and nothing an earlier run left
+    // in the output folder.
+    if (params.generate_report) {
+        generate_report(
+            subject_name,
+            final_stack_output.map { _zarr, _zip, png, annotated -> [png, annotated] },
+            stack.out.metrics.mix(stack.out.z_matches, stack.out.stacking_decisions).collect().ifEmpty([]),
+            // The slice config as the stack wrote it, with the depth of each slab; as the stack read it otherwise.
+            stack.out.slice_config.concat(stack_slice_config).first(),
+            report_shifts.collect().ifEmpty([]),
+            report_illum.collect().ifEmpty([]),
+            report_lattice.collect().ifEmpty([]),
+            stitch_3d_with_refinement.out.metrics.collect().ifEmpty([]),
+            report_stitch_previews.collect().ifEmpty([]),
+            report_beam.collect().ifEmpty([]),
+            report_beam_profiles.collect().ifEmpty([]),
+            crop_interface.out.metrics.collect().ifEmpty([]),
+            normalize.out.metrics.collect().ifEmpty([]),
+            plan_common_space.out.plan.mix(plan_common_space.out.metrics).collect().ifEmpty([]),
+            report_slant.collect().ifEmpty([]),
+            report_common_previews.collect().ifEmpty([]),
+            register_pairwise.out.collect().ifEmpty([]),
+            report_optional.collect().ifEmpty([]),
+            report_atlas.collect().ifEmpty([]),
+        )
     }
 
     // Stage 11: Diagnostics (optional). Toggle individually or via diagnostic_mode.
@@ -605,30 +654,66 @@ process analyze_shifts {
     """
 }
 
+// The inputs are staged in the layout of the published output folder, which
+// is the layout linum-generate-pipeline-report reads. So the same command
+// remakes a report by hand from a published folder.
 process generate_report {
     publishDir "${params.output}", mode: 'copy'
+    // The report carries the facts of the run that made it (its name, when it
+    // started, its trace), so it is written again by every run. It takes a
+    // few seconds.
+    cache false
 
     input:
-    tuple path(zarr), path(zip), path(png), path(annotated_png)
     val subject_name
+    path "in/final/*"
+    path "in/stack/*"
+    path slice_config
+    path "in/analyze_shifts/shifts_analysis/*"
+    path "in/fix_illumination_basic/*"
+    path "in/estimate_global_transform/*"
+    path "in/stitch_3d_with_refinement/*"
+    path "in/previews/stitched_slices/*"
+    path "in/beam_profile_correction/*"
+    path "in/estimate_beam_profile/*"
+    path "in/crop_interface/*"
+    path "in/normalize/*"
+    path "in/plan_common_space/*"
+    path "in/estimate_slab_slant/*"
+    path "in/common_space_previews/*"
+    path "in/register_pairwise/*"
+    path "in/optional/*"
+    path "in/align_to_ras/*"
 
     output:
-    path "${subject_name}_quality_report.${params.report_format ?: 'html'}"
+    path "${subject_name}_quality_report.${params.report_format ?: 'zip'}"
 
     script:
-    def fmt = params.report_format ?: 'html'
-    def verbose_flag = params.report_verbose ? "--verbose" : ""
-    def overview_arg = png ? "--overview_png ${png}" : ""
-    def annotated_arg = annotated_png ? "--annotated_png ${annotated_png}" : ""
+    def fmt = params.report_format ?: 'zip'
+    def slice_config_arg = slice_config.name != 'NO_SLICE_CONFIG' ? "--slice_config ${slice_config}" : ""
+    def run_facts = groovy.json.JsonOutput.toJson([
+        params: params.collectEntries { k, v -> [k, (v instanceof Number || v instanceof Boolean) ? v : v?.toString()] },
+        command: workflow.commandLine,
+        run_name: workflow.runName,
+        started: workflow.start.toString(),
+        nextflow_version: nextflow.version.toString(),
+        config_files: workflow.configFiles.collect { f -> f.toString() },
+    ])
     """
-    linum-generate-pipeline-report ${params.output} ${subject_name}_quality_report.${fmt} \
-        --title "Quality Report: ${subject_name}" \
-        --format ${fmt} ${verbose_flag} ${overview_arg} ${annotated_arg}
+    mkdir -p in
+    cat > run.json <<'RUN_FACTS'
+${run_facts}
+RUN_FACTS
+    linum-generate-pipeline-report in ${subject_name}_quality_report.${fmt} \
+        --format ${fmt} --subject ${subject_name} ${slice_config_arg} \
+        --run_json run.json \
+        --trace ${params.output}/pipeline_info/trace.txt \
+        --pipeline_config ${projectDir}/nextflow.config
     """
 
     stub:
     """
-    touch ${subject_name}_quality_report.${params.report_format ?: 'html'}
+    touch ${subject_name}_quality_report.${params.report_format ?: 'zip'}
     """
 }
 
@@ -1616,9 +1701,9 @@ process align_to_ras {
     output:
     path "${subject_name}_ras.ome.zarr"
     path "${subject_name}_ras.ome.zarr.zip"
-    path "${subject_name}_ras_transform.tfm", optional: true
-    path "${subject_name}_ras_preview.png", optional: true
-    path "${subject_name}_ras_orientation_preview.png", optional: true
+    path "${subject_name}_ras_transform.tfm", optional: true, emit: transform
+    path "${subject_name}_ras_preview.png", optional: true, emit: preview
+    path "${subject_name}_ras_orientation_preview.png", optional: true, emit: orientation_preview
 
     script:
     def orientation_arg = params.ras_input_orientation ? "--input-orientation ${params.ras_input_orientation}" : ""
