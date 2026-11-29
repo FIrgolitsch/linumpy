@@ -663,6 +663,9 @@ process generate_report {
     // started, its trace), so it is written again by every run. It takes a
     // few seconds.
     cache false
+    // The volumes are done when the report starts. A report that fails is
+    // reported by Nextflow and does not fail the run.
+    errorStrategy 'ignore'
 
     input:
     val subject_name
