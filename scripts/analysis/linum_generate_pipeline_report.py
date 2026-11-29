@@ -66,6 +66,11 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--no_images", action="store_true", help="Leave the pictures of the slices out of a zip report.")
     p.add_argument("--workers", type=int, default=None, help="Pictures encoded at the same time. [thread budget, at most 8]")
+    # Options of the report before it was rebuilt. A workflow that was started before an update still
+    # passes them; they are accepted and have no effect.
+    p.add_argument("--verbose", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--overview_png", type=Path, default=None, help=argparse.SUPPRESS)
+    p.add_argument("--annotated_png", type=Path, default=None, help=argparse.SUPPRESS)
     return p
 
 

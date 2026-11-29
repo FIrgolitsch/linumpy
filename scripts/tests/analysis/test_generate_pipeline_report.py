@@ -94,6 +94,30 @@ def test_text_report_lists_the_findings(script_runner, tmp_path):
     assert text.startswith("Reconstruction report: sub-99") and "[LOOK]" in text
 
 
+def test_the_call_of_the_workflow_before_the_rebuild_still_works(script_runner, tmp_path):
+    """A run that was started before an update calls the report with the options it had then."""
+    root = make_run(tmp_path / "output")
+    out = tmp_path / "sub-99_quality_report.zip"
+    ret = script_runner.run(
+        [
+            "linum-generate-pipeline-report",
+            str(root),
+            str(out),
+            "--title",
+            "Quality Report: sub-99",
+            "--format",
+            "zip",
+            "--overview_png",
+            str(root / "correct_bias_field" / "sub-99.png"),
+            "--annotated_png",
+            str(root / "correct_bias_field" / "sub-99_annotated.png"),
+        ]
+    )
+    assert ret.success, ret.stderr
+    with zipfile.ZipFile(out) as bundle:
+        assert "<title>Quality Report: sub-99</title>" in bundle.read("index.html").decode()
+
+
 def test_missing_folder_is_an_error(script_runner, tmp_path):
     ret = script_runner.run(["linum-generate-pipeline-report", str(tmp_path / "absent"), str(tmp_path / "report.zip")])
     assert not ret.success
