@@ -591,6 +591,16 @@ that weight on every plane below, so a dark structure further down is not
 taken for the surface. The weight multiplies the cross-fade. Where only the
 slab above has tissue it is written unchanged.
 
+A slab can lose its signal below its first planes: in sub-18 z21, z23 and z25
+the middle of the tissue is bright for seven planes and black below. Such a
+slab is trusted from its surface down and pastes a black band over the slab
+above, which still shows that tissue. For the slices listed in
+`stack_surface_lost_slices` the slab above is kept wherever the listed slab
+lies below `stack_surface_lost_level` (0.5) of it, except on the last two
+planes of the slab above. The list is per subject: applied to every joint the
+rule keeps the slab above where the two slabs merely disagree, most at the
+edge of the tissue.
+
 `stack_mask_above_surface_planes` handles a cut face that is tilted or uneven.
 A slab is cropped at one depth, the average surface, so on part of it the first
 planes are water. Those voxels are dim but above the background threshold, and

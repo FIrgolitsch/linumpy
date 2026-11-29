@@ -1184,6 +1184,32 @@ def test_find_z_step_structure_drops_a_shift_that_matches_the_planes_worse(monke
     assert step == 22, info
 
 
+def test_surface_confidence_keeps_the_slab_above_where_the_incoming_slab_lost_its_signal():
+    from linumpy.mosaic.stacking import surface_confidence
+
+    block = _textured_block(nz=20)
+    centre = block.shape[1] // 2
+    half = block.shape[2] // 2
+    # Bright for four planes everywhere, then black on the left half.
+    incoming = block.copy()
+    incoming[4:, :, :half] *= 0.02
+    plain = surface_confidence(block, incoming, 12)
+    lost = surface_confidence(block, incoming, 12, lost_level=0.5)
+    # Without the option the slab is trusted from its surface down.
+    assert plain[8, centre, 20] == pytest.approx(1.0)
+    # With it the slab above is kept where the incoming slab is black, and only there.
+    assert lost[8, centre, 20] < 0.05
+    assert lost[2, centre, 20] == pytest.approx(1.0)
+    assert lost[8, centre, block.shape[2] - 20] == pytest.approx(1.0)
+    # The same tissue in both slabs is left as it was.
+    assert np.array_equal(surface_confidence(block, block, 12, lost_level=0.5), surface_confidence(block, block, 12))
+    # The last planes of the slab above are never kept: its bottom is padding or a bright line.
+    whole = surface_confidence(block, incoming, 20, lost_level=0.5)
+    assert whole[15, centre, 20] < 0.05
+    assert whole[18, centre, 20] == pytest.approx(1.0)
+    assert whole[19, centre, 20] == pytest.approx(1.0)
+
+
 def test_below_own_surface_waits_for_the_tissue_level():
     from linumpy.mosaic.stacking import below_own_surface
 

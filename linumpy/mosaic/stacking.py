@@ -1028,6 +1028,9 @@ def surface_confidence(
     sigma_xy: float = 2.0,
     low: float = 0.5,
     high: float = 0.8,
+    lost_level: float = 0.0,
+    lost_sigma_xy: float = 6.0,
+    lost_skip_last: int = 2,
 ) -> np.ndarray:
     """How far the incoming slab has come out of its own surface, per voxel of the overlap.
 
@@ -1047,6 +1050,23 @@ def surface_confidence(
     the A-lines that are well below it. Where the slab above has no tissue
     the incoming slab is all there is and its weight is one.
 
+    A slab can also lose its signal below its first planes. In four slabs of
+    sub-18 (z11, z21, z23, z25) the middle of the tissue is bright for seven
+    planes and black below, while the slab above still shows that tissue 25
+    planes further down. Trusted from its surface on, such a slab pastes a
+    black band over the slab above. With ``lost_level`` the incoming slab
+    also loses its weight wherever it lies below that fraction of the slab
+    above: zero at half of ``lost_level``, one at ``lost_level``. The two are
+    compared after a wider smoothing (``lost_sigma_xy``), so that single
+    speckles do not decide which slab is shown. The last ``lost_skip_last``
+    planes of the slab above are left out: the bottom of a slab is padding or
+    a bright line, which the incoming slab normally covers.
+
+    This is for a slab that is known to have lost its signal, and the caller
+    asks for it per slab. At an ordinary joint the two slabs disagree here and
+    there, most at the edge of the tissue, and the slab above kept there ends
+    in a step at its last plane.
+
     Parameters
     ----------
     existing, incoming : np.ndarray
@@ -1061,6 +1081,13 @@ def surface_confidence(
         XY smoothing in pixels before the two slabs are compared.
     low, high : float
         Brightness relative to the slab above at which the weight is 0 and 1.
+    lost_level : float
+        Brightness relative to the slab above below which the incoming slab
+        counts as having lost its signal. 0 switches this off.
+    lost_sigma_xy : float
+        XY smoothing in pixels before the two slabs are compared for that.
+    lost_skip_last : int
+        Planes at the end of ``existing`` on which ``lost_level`` never applies.
 
     Returns
     -------
@@ -1075,6 +1102,14 @@ def surface_confidence(
     ratio = np.where(known, below / np.maximum(above, 1e-6), -np.inf)
     reached = np.maximum.accumulate(ratio, axis=0)
     weight = np.clip((reached - low) / (high - low), 0.0, 1.0)
+    if lost_level > 0:
+        above_wide = gaussian_filter_planes(np.asarray(existing[:n], dtype=np.float32), lost_sigma_xy)
+        below_wide = gaussian_filter_planes(np.asarray(incoming[:n], dtype=np.float32), lost_sigma_xy)
+        present = np.clip((below_wide / np.maximum(above_wide, 1e-6) - 0.5 * lost_level) / (0.5 * lost_level), 0.0, 1.0)
+        last = max(0, existing.shape[0] - max(0, int(lost_skip_last)))
+        if last < n:
+            present[last:] = 1.0
+        weight = np.minimum(weight, present)
     return np.where(known, weight, 1.0).astype(np.float32)
 
 
