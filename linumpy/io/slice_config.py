@@ -58,6 +58,7 @@ CANONICAL_COLUMNS: list[str] = [
     "interpolation_method_used",
     "interpolation_fallback_reason",
     "signal_lost",
+    "galvo_shift_override",
     "shift_override_from",
     "shift_override_x_mm",
     "shift_override_y_mm",
@@ -370,4 +371,32 @@ def shift_overrides(path: Path) -> list[dict[str, float | int]]:
         except ValueError as error:
             msg = f"slice {sid}: shift override is not numeric ({cells})"
             raise ValueError(msg) from error
+    return found
+
+
+def galvo_shift_overrides(path: Path) -> dict[str, int]:
+    """Return the galvo shift set by hand, in A-lines, for the slices that have one.
+
+    A value in ``galvo_shift_override`` replaces the shift the grid step
+    detects for that slice. A file without the column gives an empty dict.
+
+    Raises
+    ------
+    ValueError
+        When a value is not a whole number.
+    """
+    found: dict[str, int] = {}
+    for sid, row in read(path).items():
+        cell = str(row.get("galvo_shift_override", "") or "").strip()
+        if not cell:
+            continue
+        try:
+            value = float(cell)
+        except ValueError as error:
+            msg = f"slice {sid}: galvo_shift_override is not a number ({cell!r})"
+            raise ValueError(msg) from error
+        if value != int(value):
+            msg = f"slice {sid}: galvo_shift_override has to be a whole number of A-lines ({cell!r})"
+            raise ValueError(msg)
+        found[sid] = int(value)
     return found

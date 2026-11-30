@@ -15,8 +15,35 @@ workflow {
     }
     input_dir_channel = channel.fromPath("${params.input}", type: 'dir')
 
+    // What is set by hand for single slices lives in slice_config.csv, next to
+    // the grids. Here that is the galvo shift (column galvo_shift_override, in
+    // A-lines). The value goes into the task of that slice only, so setting it
+    // for one slice makes only that grid again on resume.
+    def slice_config_file = file(params.slice_config ?: "${params.output}/slice_config.csv")
+    def galvo_overrides = [:]
+    if (slice_config_file.exists()) {
+        // Split on the commas that are not inside a quoted cell (the notes can hold commas).
+        def separator = /,(?=(?:[^"]*"[^"]*")*[^"]*$)/
+        def lines = slice_config_file.readLines().findAll { line -> line.trim() }
+        def header = lines[0].split(separator, -1).collect { cell -> cell.replace('"', '').trim() }
+        def id_column = header.indexOf('slice_id')
+        def shift_column = header.indexOf('galvo_shift_override')
+        if (id_column >= 0 && shift_column >= 0) {
+            galvo_overrides = lines.drop(1).collectEntries { line ->
+                def cells = line.split(separator, -1)
+                def value = cells.size() > shift_column ? cells[shift_column].replace('"', '').trim() : ''
+                value ? [(cells[id_column].replace('"', '').trim().toInteger()): new BigDecimal(value).intValueExact()] : [:]
+            }
+        }
+        log.info("Slice config: ${slice_config_file} (galvo shift set by hand for ${galvo_overrides.size()} slice(s): ${galvo_overrides})")
+    }
+    grid_input = inputSlices.map { slice_id, tiles ->
+        def forced = slice_id.toString().isInteger() ? galvo_overrides[slice_id.toString().toInteger()] : null
+        tuple(slice_id, tiles, forced != null ? forced.toString() : '')
+    }
+
     // Generate a 3D mosaic grid at full resolution
-    create_mosaic_grid(inputSlices)
+    create_mosaic_grid(grid_input)
 
     // [Optional] Generate AIP images from mosaic grids for QC visualization
     if (params.generate_aips) {
@@ -39,7 +66,7 @@ workflow {
     if (params.generate_slice_config) {
         // Combine shifts file with input directory for optional galvo detection
         slice_config_input = estimate_xy_shifts_from_metadata.out.combine(input_dir_channel)
-        generate_slice_config(slice_config_input)
+        generate_slice_config(slice_config_input, slice_config_file.toString())
     }
 }
 
@@ -54,7 +81,7 @@ process create_mosaic_grid {
     publishDir "${params.output}", mode: 'link'
 
     input:
-    tuple val(slice_id), path(tiles)
+    tuple val(slice_id), path(tiles), val(forced_galvo_shift)
 
     output:
     tuple val(slice_id), path("*.ome.zarr")
@@ -72,14 +99,9 @@ process create_mosaic_grid {
     // parameter is unset, so the command of a grid without levels is unchanged.
     def pyramid_res: String = [params.pyramid_resolutions].flatten().findAll { r -> r != null && r.toString().trim() }.join(' ')
     def pyramid_opts: String = pyramid_res ? " --pyramid_resolutions ${pyramid_res}" : ""
-    // Galvo shift set by hand for single slices ("40:282,12:148"). Empty for
+    // Galvo shift set by hand for this slice (galvo_shift_override in slice_config.csv). Empty for
     // every other slice, so their command, and their cached grid, is unchanged.
-    def galvo_overrides = (params.galvo_shift_overrides ?: '').toString().split(',').collect { entry -> entry.trim() }.findAll { entry -> entry.contains(':') }.collectEntries { entry ->
-        def parts = entry.split(':')
-        [(parts[0].trim().toInteger()): parts[1].trim().toInteger()]
-    }
-    def forced_shift = slice_id.toString().isInteger() ? galvo_overrides[slice_id.toString().toInteger()] : null
-    def galvo_shift_opt: String = forced_shift != null ? " --galvo_shift ${forced_shift}" : ""
+    def galvo_shift_opt: String = forced_galvo_shift ? " --galvo_shift ${forced_galvo_shift}" : ""
     """
     linum-create-mosaic-grid-3d mosaic_grid_3d_z${slice_id}.ome.zarr --from_tiles_list ${tiles} --resolution ${params.resolution} --n_processes ${params.processes} --axial_resolution ${params.axial_resolution} --sharding_factor ${params.sharding_factor} ${options} ${gpu_opts}${pyramid_opts}${galvo_shift_opt}
     """
@@ -158,6 +180,10 @@ process generate_slice_config {
 
     input:
     tuple path(shifts_file), path(input_dir)
+    // The config that is published already, as a path and not as a staged
+    // file: this step replaces that file, and a staged input that its own
+    // output changes would run again on every resume.
+    val existing_config
 
     output:
     path "slice_config.csv"
@@ -166,11 +192,11 @@ process generate_slice_config {
     def galvo_opts: String = params.detect_galvo ? "--detect_galvo --tiles_dir ${input_dir} --galvo_threshold ${params.galvo_confidence_threshold}" : ""
     def exclude_first_opt: String = params.exclude_first_slices > 0 ? "--exclude_first ${params.exclude_first_slices}" : "--exclude_first 0"
     """
-    linum-generate-slice-config ${shifts_file} slice_config.csv --from_shifts ${exclude_first_opt} ${galvo_opts}
+    linum-generate-slice-config ${shifts_file} slice_config.csv --from_shifts ${exclude_first_opt} ${galvo_opts} --existing ${existing_config}
     """
 
     stub:
     """
-    printf 'slice_id,use\n' > slice_config.csv
+    if [ -f "${existing_config}" ]; then cp "${existing_config}" slice_config.csv; else printf 'slice_id,use\n' > slice_config.csv; fi
     """
 }

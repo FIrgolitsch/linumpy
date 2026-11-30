@@ -275,3 +275,26 @@ def test_shift_overrides_reads_complete_rows_and_refuses_partial_ones(tmp_path: 
     _write(bad, header, [row])
     with pytest.raises(ValueError, match="not numeric"):
         slice_config.shift_overrides(bad)
+
+
+def test_galvo_shift_overrides_reads_whole_numbers_only(tmp_path: Path):
+    src = tmp_path / "slice_config.csv"
+    header = ["slice_id", "use", "notes", "galvo_shift_override"]
+    _write(
+        src,
+        header,
+        [
+            {"slice_id": "39", "use": "true"},
+            {"slice_id": "40", "use": "true", "notes": "detection missed it, 251 of 280 tiles", "galvo_shift_override": "282"},
+            {"slice_id": "41", "use": "true", "galvo_shift_override": "148.0"},
+        ],
+    )
+    assert slice_config.galvo_shift_overrides(src) == {"40": 282, "41": 148}
+    old = tmp_path / "old.csv"
+    _write(old, ["slice_id", "use"], [{"slice_id": "40", "use": "true"}])
+    assert slice_config.galvo_shift_overrides(old) == {}
+    for bad_value in ("28.5", "many"):
+        bad = tmp_path / f"bad_{bad_value}.csv"
+        _write(bad, header, [{"slice_id": "40", "use": "true", "galvo_shift_override": bad_value}])
+        with pytest.raises(ValueError, match="slice 40"):
+            slice_config.galvo_shift_overrides(bad)

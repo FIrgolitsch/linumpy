@@ -56,6 +56,15 @@ def _build_arg_parser() -> argparse.ArgumentParser:
 
     p.add_argument("--exclude", nargs="+", type=int, default=[], help="List of slice IDs to exclude (set use=false)")
     p.add_argument("--exclude_first", type=int, default=1, help="Exclude first N slices as calibration slices [%(default)s]")
+    p.add_argument(
+        "--existing",
+        default=None,
+        help="A slice config that is there already. Its rows are kept as they are: use,\n"
+        "notes and everything set by hand (signal_lost, the shift and galvo overrides).\n"
+        "Only slices it does not list are added, and --exclude, --exclude_first and the\n"
+        "galvo detection apply to those. Without it, a config that is generated again\n"
+        "loses every edit. May be the output file itself.",
+    )
 
     # Galvo detection options
     galvo_group = p.add_argument_group("Galvo Detection", "Detect galvo shift artifacts in raw tiles")
@@ -165,6 +174,7 @@ def write_slice_config(
     exclude_ids: list | None = None,
     galvo_results: dict | None = None,
     first_slice_excludes: list | None = None,
+    existing: dict[str, dict[str, str]] | None = None,
 ) -> None:
     """Write the slice configuration file.
 
@@ -180,14 +190,21 @@ def write_slice_config(
         Optional galvo detection results
     first_slice_excludes : list
         List of slice IDs excluded as calibration/first slices
+    existing : dict
+        Rows of a config that is there already, by slice id. They are written
+        unchanged, also for slices that are not in ``slice_ids``; a generated
+        row is added only for a slice they do not list.
     """
     if exclude_ids is None:
         exclude_ids = []
     if first_slice_excludes is None:
         first_slice_excludes = []
 
-    rows: list[dict[str, object]] = []
+    kept: dict[str, dict[str, str]] = dict(existing or {})
+    rows: list[dict[str, object]] = [dict(row) for row in kept.values()]
     for slice_id in slice_ids:
+        if f"{slice_id:02d}" in kept:
+            continue
         use = "false" if slice_id in exclude_ids else "true"
         note = "calibration_slice" if slice_id in first_slice_excludes else ""
 
@@ -223,6 +240,14 @@ def main() -> None:
     output_file = Path(args.output_file)
 
     assert_output_exists(output_file, p, args)
+
+    # Read before anything is written: the existing file may be the output.
+    existing = None
+    if args.existing:
+        existing_path = Path(args.existing)
+        if existing_path.exists():
+            existing = dict(slice_config_io.read(existing_path))
+            print(f"Keeping the {len(existing)} rows of {existing_path}")
 
     # Determine tiles directory for galvo detection
     tiles_dir = None
@@ -287,7 +312,10 @@ def main() -> None:
         print(f"  Fix would be skipped: {skip_count} slices")
 
     # Write the configuration file
-    write_slice_config(output_file, slice_ids, exclude_ids, galvo_results, first_slice_excludes)
+    write_slice_config(output_file, slice_ids, exclude_ids, galvo_results, first_slice_excludes, existing)
+    if existing is not None:
+        added = [f"{s:02d}" for s in slice_ids if f"{s:02d}" not in existing]
+        print(f"Added {len(added)} slices that were not listed: {added}")
 
     print(f"\nSlice configuration written to: {output_file}")
     if args.exclude:
