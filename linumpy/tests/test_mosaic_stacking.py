@@ -1210,6 +1210,33 @@ def test_surface_confidence_keeps_the_slab_above_where_the_incoming_slab_lost_it
     assert whole[19, centre, 20] == pytest.approx(1.0)
 
 
+def test_find_z_step_structure_uses_the_deeper_planes_when_the_first_ones_match_elsewhere():
+    """The first planes under the cut face all look like one plane near the top of the slab above."""
+    from linumpy.mosaic.stacking import find_z_step_structure
+
+    block = _textured_block(seed=8)
+    fixed = _slab(block, 0)
+    moving = _slab(block, 24).copy()
+    moving[:6] = fixed[9]
+    step, info = find_z_step_structure(fixed, moving, expected_step=20, search_vox=16, min_pixels=500)
+    assert step == 24, info
+    # The line comes from the planes that agree, all of them in the deeper half.
+    assert info["planes_used"] == [6, 7, 8, 9, 10]
+    assert len(info["planes"]) == 10
+
+
+def test_find_z_step_structure_declines_two_groups_of_planes_that_agree_equally_well():
+    from linumpy.mosaic.stacking import find_z_step_structure
+
+    block = _textured_block(seed=9)
+    fixed = _slab(block, 0)
+    # Planes 0 to 5 show the tissue 14 planes down, the planes below it the tissue 24 planes down.
+    moving = np.concatenate([_slab(block, 14)[:6], _slab(block, 24)[6:]])
+    step, info = find_z_step_structure(fixed, moving, expected_step=20, search_vox=16, min_pixels=500)
+    assert step is None
+    assert info["reason"] == "planes disagree"
+
+
 def test_below_own_surface_waits_for_the_tissue_level():
     from linumpy.mosaic.stacking import below_own_surface
 

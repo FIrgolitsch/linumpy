@@ -1010,7 +1010,20 @@ def main() -> None:
                     )
                     corr = float(np.median(step_info["scores"]))
                     measured_z_steps[slice_id] = step
-                    depth_trace[slice_id] = (step, "measured")
+                    partial = len(step_info["planes_used"]) < len(step_info["planes"])
+                    if partial:
+                        logger.info(
+                            "Slice %s: the planes did not lie on one line; step taken from planes %s, of steps %s",
+                            slice_id,
+                            step_info["planes_used"],
+                            step_info["steps"],
+                        )
+                    depth_trace[slice_id] = (
+                        step,
+                        f"measured (planes {' '.join(str(plane) for plane in step_info['planes_used'])})"
+                        if partial
+                        else "measured",
+                    )
                     if max(abs(step_info["shift"][0]), abs(step_info["shift"][1])) <= 3.0:
                         aligned_joints.add(slice_id)
                 else:

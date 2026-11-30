@@ -320,6 +320,22 @@ def _masked_ncc(a: np.ndarray, b: np.ndarray, mask: np.ndarray, min_pixels: int)
     return float((x * y).sum() / np.sqrt((x * x).sum() * (y * y).sum() + 1e-12))
 
 
+def _planes_on_one_line(at: np.ndarray, found: np.ndarray, usable: np.ndarray, tolerance: float = 1.0) -> np.ndarray:
+    """Return the largest set of planes whose matches lie on one line, as a mask.
+
+    The line has a slope between 0.7 and 1.3, like the line of a depth match,
+    and a plane is on it when its match is within ``tolerance`` planes of it.
+    Among sets of the same size the one found first is kept.
+    """
+    best = np.zeros(len(at), dtype=bool)
+    for slope in np.arange(0.70, 1.301, 0.05):
+        for anchor in np.flatnonzero(usable):
+            on_line = usable & (np.abs(found - slope * at - (found[anchor] - slope * at[anchor])) <= tolerance)
+            if int(on_line.sum()) > int(best.sum()):
+                best = on_line
+    return best
+
+
 def z_step_match_is_clear(
     scores: Sequence[float],
     distinct: Sequence[float],
@@ -421,6 +437,13 @@ def find_z_step_structure(
     The measurement is rejected, and the caller keeps the expected step, when
     too few planes can be placed, when the planes do not lie on one line
     (``max_residual``), or when a best match sits at the edge of the search.
+    Planes that do not lie on one line get a second look: in sub-22 z20 the
+    first five planes all matched plane 9 of the slab above and the other five
+    agreed on a step of 24, which is where a direct scan of the two slabs puts
+    the joint; kept at the expected 20 it sat four planes too high. The line
+    is taken from the planes that agree when there are at least ``min_planes``
+    of them, at least three in the deeper half of the planes, and at least two
+    more than agree on any other line. ``planes_used`` lists them.
     A match that is weak (``min_score``) or no better than a few planes away
     (``min_distinct``) is rejected too, unless it is clearly better than the
     match at the expected step (``min_gain``): the expected step is kept only
@@ -472,8 +495,9 @@ def find_z_step_structure(
         The measured step, or ``None`` when it cannot be told.
     dict
         ``planes`` that were placed, with the ``steps`` (best fixed plane minus
-        moving plane), ``scores``, ``distinct`` and the score ``at_expected``
-        of each; ``slope``,
+        moving plane), ``scores``, ``distinct``, the score ``at_expected`` and
+        whether the match sits ``at_edge`` of the search, for each;
+        ``planes_used``, the planes the line was taken from; ``slope``,
         ``step`` (not rounded) and ``residual`` of the line; the XY ``shift``
         used; and ``reason`` when the measurement was rejected.
     """
@@ -490,6 +514,8 @@ def find_z_step_structure(
         "scores": [],
         "distinct": [],
         "at_expected": [],
+        "at_edge": [],
+        "planes_used": [],
         "slope": float("nan"),
         "step": float("nan"),
         "residual": float("nan"),
@@ -553,7 +579,7 @@ def find_z_step_structure(
             return _structure_image(moved, tissue_threshold, sigma)
 
         moved_structures = _prepare(_moved_structure, planes)
-        found: dict[str, list] = {"planes": [], "steps": [], "scores": [], "distinct": [], "at_expected": []}
+        found: dict[str, list] = {"planes": [], "steps": [], "scores": [], "distinct": [], "at_expected": [], "at_edge": []}
         matched: list[float] = []
         at_edge = False
         for plane in planes:
@@ -584,6 +610,7 @@ def find_z_step_structure(
                     offset = float(np.clip(0.5 * (scores[best - 1] - scores[best + 1]) / curvature, -0.5, 0.5))
             away = scores[np.abs(np.arange(len(candidates)) - best) >= 5]
             found["planes"].append(plane)
+            found["at_edge"].append(bool(candidates[best] in (first, last)))
             found["steps"].append(round(candidates[best] + offset - plane, 2))
             found["scores"].append(float(scores[best]))
             found["distinct"].append(float(scores[best] - np.nanmax(away)) if np.isfinite(away).any() else float("nan"))
@@ -627,10 +654,35 @@ def find_z_step_structure(
     residual = float(np.median(np.abs(found - (intercept + slope * at))))
     info["slope"], info["step"], info["residual"] = slope, intercept, residual
 
+    used = np.ones(len(at), dtype=bool)
     if residual > max_residual:
-        info["reason"] = "planes disagree"
-        return None, info
-    if not z_step_match_is_clear(info["scores"], info["distinct"], info["at_expected"], min_score, min_distinct, min_gain):
+        # The planes do not lie on one line. Often the first planes under the
+        # cut face are the ones that went elsewhere: they match one plane near
+        # the top of the slab above, all of them the same one, while the planes
+        # further down agree with each other. The line is then taken from the
+        # planes that agree, when most of them lie in the deeper half, and when
+        # no second group of planes agrees on another line nearly as well.
+        usable = ~np.asarray(info["at_edge"], dtype=bool)
+        agree = _planes_on_one_line(at, found, usable)
+        others = _planes_on_one_line(at, found, usable & ~agree)
+        deeper = at > float(np.median(planes))
+        if int(agree.sum()) < min_planes or int(agree.sum()) - int(others.sum()) < 2 or int((agree & deeper).sum()) < 3:
+            info["reason"] = "planes disagree"
+            return None, info
+        used = agree
+        at_used, found_used = at[used], found[used]
+        upper = np.triu_indices(len(at_used), k=1)
+        slopes = (found_used[upper[1]] - found_used[upper[0]]) / (at_used[upper[1]] - at_used[upper[0]])
+        slope = float(np.clip(np.median(slopes), 0.7, 1.3))
+        intercept = float(np.median(found_used - slope * at_used))
+        residual = float(np.median(np.abs(found_used - (intercept + slope * at_used))))
+        info["slope"], info["step"], info["residual"] = slope, intercept, residual
+        at_edge = False
+    info["planes_used"] = [int(plane) for plane in at[used]]
+    scores, distinct, at_expected = (
+        np.asarray(info[key], dtype=np.float64)[used] for key in ("scores", "distinct", "at_expected")
+    )
+    if not z_step_match_is_clear(scores, distinct, at_expected, min_score, min_distinct, min_gain):
         info["reason"] = "weak match"
         return None, info
     if at_edge:
