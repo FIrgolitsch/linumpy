@@ -298,3 +298,31 @@ def test_galvo_shift_overrides_reads_whole_numbers_only(tmp_path: Path):
         _write(bad, header, [{"slice_id": "40", "use": "true", "galvo_shift_override": bad_value}])
         with pytest.raises(ValueError, match="slice 40"):
             slice_config.galvo_shift_overrides(bad)
+
+
+def test_cuts_between_leaves_out_slices_that_share_their_face_with_the_next(tmp_path: Path):
+    src = tmp_path / "slice_config.csv"
+    _write(
+        src,
+        ["slice_id", "use", "same_face_as_next"],
+        [
+            {"slice_id": "20", "use": "true"},
+            {"slice_id": "21", "use": "false", "same_face_as_next": "true"},
+            {"slice_id": "22", "use": "true"},
+            {"slice_id": "23", "use": "true"},
+        ],
+    )
+    shared = slice_config.same_face_slices(src)
+    assert shared == {"21"}
+    # z21 is a second scan of the face of z22: z20 to z22 is one interval, not two.
+    assert slice_config.cuts_between(20, 22, shared) == 1
+    assert slice_config.cuts_between(20, 21, shared) == 1
+    assert slice_config.cuts_between(21, 22, shared) == 1
+    assert slice_config.cuts_between(21, 23, shared) == 1
+    assert slice_config.cuts_between(20, 23, shared) == 2
+    assert slice_config.cuts_between(22, 23, shared) == 1
+    # Without the flag the numbers count.
+    assert slice_config.cuts_between(20, 22) == 2
+    old = tmp_path / "old.csv"
+    _write(old, ["slice_id", "use"], [{"slice_id": "21", "use": "true"}])
+    assert slice_config.same_face_slices(old) == set()

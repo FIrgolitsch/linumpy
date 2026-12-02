@@ -58,6 +58,7 @@ CANONICAL_COLUMNS: list[str] = [
     "interpolation_method_used",
     "interpolation_fallback_reason",
     "signal_lost",
+    "same_face_as_next",
     "galvo_shift_override",
     "shift_override_from",
     "shift_override_x_mm",
@@ -400,3 +401,28 @@ def galvo_shift_overrides(path: Path) -> dict[str, int]:
             raise ValueError(msg)
         found[sid] = int(value)
     return found
+
+
+def same_face_slices(path: Path) -> set[str]:
+    """Return slice IDs flagged ``same_face_as_next=true``.
+
+    No tissue was cut between such a slice and the next one: both show the
+    same block face, as when a face is scanned a second time. The slice still
+    has its own number, so the step from it to the next number is not a
+    slicing interval. A file without the column flags no slice.
+    """
+    rows = read(path)
+    return {sid for sid, row in rows.items() if get_flag(row, "same_face_as_next")}
+
+
+def cuts_between(first_id: int, second_id: int, same_face: Iterable[object] = ()) -> int:
+    """Return the number of slicing intervals from slice ``first_id`` to slice ``second_id``.
+
+    That is the difference of the two numbers, less the slices from
+    ``first_id`` up to but not including ``second_id`` that share their block
+    face with the slice after them (``same_face``, as from
+    :func:`same_face_slices`). At least 1.
+    """
+    shared = {int(float(str(sid))) for sid in same_face}
+    skipped = sum(1 for sid in range(int(first_id), int(second_id)) if sid in shared)
+    return max(1, int(second_id) - int(first_id) - skipped)

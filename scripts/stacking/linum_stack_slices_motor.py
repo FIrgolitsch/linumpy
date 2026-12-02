@@ -493,7 +493,9 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional slice_config.csv. Slices with use=false OR auto_excluded=true\n"
         "have their transforms force-skipped (motor-only positioning). Replaces\n"
-        "the legacy --force_skip_slices CSV. [%(default)s]",
+        "the legacy --force_skip_slices CSV. A slice with same_face_as_next=true\n"
+        "shows the block face of the slice after it (a second scan, no cut), so\n"
+        "the step to that slice is not counted as a slicing interval. [%(default)s]",
     )
     p.add_argument(
         "--slice_config_out",
@@ -886,6 +888,14 @@ def main() -> None:
 
     z_match_calls = 0
 
+    # Slices that show the same block face as the slice after them: the step
+    # between the two numbers is not a slicing interval.
+    same_face_ids: set[str] = set()
+    if args.slice_config and Path(args.slice_config).exists():
+        same_face_ids = slice_config_io.same_face_slices(Path(args.slice_config))
+        if same_face_ids:
+            logger.info("slice_config: no cut between these slices and the next one: %s", sorted(same_face_ids))
+
     measured_z_steps: dict = {}
     # What was decided for the depth of each slab, for --slice_config_out.
     depth_trace: dict = {}
@@ -933,7 +943,7 @@ def main() -> None:
             moving_z = 0
             if args.z_overlap_min_corr > 0 and corr < args.z_overlap_min_corr:
                 interval_voxels = int(args.slicing_interval_mm / res_z_mm)
-                id_step = max(1, int(slice_id) - int(prev_id))
+                id_step = slice_config_io.cuts_between(prev_id, slice_id, same_face_ids)
                 fallback_overlap = expected_z_overlap(prev_vol.shape[0], 0, interval_voxels, id_step)
                 logger.warning(
                     "Slice %s: registration Z correlation %.3f < %.2f, using expected overlap %s (was %s)",
@@ -968,7 +978,7 @@ def main() -> None:
             # away the incoming cut face and shortens Hann by the same amount.
             moving_z = args.moving_z_first_index
             interval_voxels = int(args.slicing_interval_mm / res_z_mm)
-            id_step = max(1, int(slice_id) - int(prev_id))
+            id_step = slice_config_io.cuts_between(prev_id, slice_id, same_face_ids)
             overlap = expected_z_overlap(prev_vol.shape[0], moving_z or 0, interval_voxels, id_step)
             corr = 0.0
             if args.z_step_from_structure and id_step == 1:

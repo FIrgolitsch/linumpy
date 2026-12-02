@@ -409,3 +409,47 @@ def test_stack_writes_its_depth_decisions_into_the_slice_config(script_runner, t
     # Slab 3 follows a missing slab: two intervals, not measured.
     assert rows["03"]["depth_step_planes"] == "40"
     assert rows["03"]["depth_step_source"] == "interval (1 slice missing above)"
+
+
+def test_stack_counts_one_interval_across_a_slice_that_shares_its_face_with_the_next(script_runner, tmp_path):
+    """Slice 2 is a second scan of the face of slice 3 and is excluded: slice 3 lies one interval under slice 1."""
+    import dask.array as da
+
+    from linumpy.io import slice_config as slice_config_io
+    from linumpy.io.zarr import save_omezarr
+
+    block = _textured_block(130)
+    slices_dir = tmp_path / "slices"
+    slices_dir.mkdir()
+    for index, top in ((0, 0), (1, 20), (3, 41)):
+        save_omezarr(da.from_array(block[top : top + 44]), slices_dir / f"slice_z{index:02d}.ome.zarr", (0.01, 0.01, 0.01))
+    shifts = tmp_path / "shifts_xy.csv"
+    shifts.write_text("fixed_id,moving_id,x_shift,y_shift,x_shift_mm,y_shift_mm,reliable\n0,1,0,0,0,0,1\n1,3,0,0,0,0,1\n")
+    config = tmp_path / "slice_config.csv"
+    config.write_text("slice_id,use,same_face_as_next\n00,true,\n01,true,\n02,false,true\n03,true,\n")
+    stamped = tmp_path / "slice_config_stacked.csv"
+    ret = script_runner.run(
+        [
+            "linum-stack-slices-motor",
+            str(slices_dir),
+            str(shifts),
+            str(tmp_path / "stack.ome.zarr"),
+            "--use_expected_overlap",
+            "--no_xy_shift",
+            "--blend",
+            "--no-local_depth_gain",
+            "--z_step_from_structure",
+            "--z_step_search_vox",
+            "8",
+            "--slice_config",
+            str(config),
+            "--slice_config_out",
+            str(stamped),
+        ]
+    )
+    assert ret.success, ret.stderr
+    rows = slice_config_io.read(stamped)
+    # One interval, so the joint is measured like any other: 21 planes, not the 40 of a missing slice.
+    assert rows["03"]["depth_step_planes"] == "21"
+    assert rows["03"]["depth_step_source"] == "measured"
+    assert rows["02"]["same_face_as_next"] == "true"
