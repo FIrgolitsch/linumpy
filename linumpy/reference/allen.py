@@ -191,7 +191,9 @@ def register_3d_rigid_to_allen(
         Callback function called on each iteration with the registration method.
         Function signature: callback(registration_method)
     initial_rotation_deg : tuple, optional
-        Initial rotation in degrees (rx, ry, rz) applied before optimization.
+        How the brain is turned from the template, in degrees (rx, ry, rz), as the
+        orientation preview of ``linum-align-to-ras`` draws it. The optimisation starts
+        from this pose.
     max_rotation_deg : float, optional
         Largest change of any Euler angle, in degrees, that the optimiser may make from the
         initial pose. A larger result is discarded and the initial pose is kept, which guards
@@ -405,9 +407,21 @@ def register_3d_rigid_to_allen(
     ry_rad = np.deg2rad(initial_rotation_deg[1])
     rz_rad = np.deg2rad(initial_rotation_deg[2])
 
+    # The hint says how the brain itself is turned, which is what the
+    # orientation preview draws. The registration transform maps template
+    # points to brain points, so it starts from the inverse of that turn. With
+    # the hint used as it is, the registration started from the opposite turn
+    # of the one that was previewed: for a turn about one axis the optimiser
+    # could still come back, given a large enough limit; for a turn about
+    # three axes it started from an unrelated pose.
+    hint = sitk.Euler3DTransform()
+    hint.SetRotation(rx_rad, ry_rad, rz_rad)
+    start = sitk.Euler3DTransform()
+    start.SetMatrix(hint.GetInverse().GetMatrix())
+
     # Set translation to align centers and apply initial rotation
     initial_transform.SetTranslation(translation)
-    initial_transform.SetRotation(rx_rad, ry_rad, rz_rad)
+    initial_transform.SetRotation(start.GetAngleX(), start.GetAngleY(), start.GetAngleZ())
 
     if verbose:
         print(f"Initial center alignment: fixed={fixed_center}, moving (original)={original_moving_center}")

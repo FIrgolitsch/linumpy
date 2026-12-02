@@ -1720,7 +1720,7 @@ process align_to_ras {
     def orientation_preview_arg = params.ras_orientation_preview ? "--orientation-preview ${subject_name}_ras_orientation_preview.png" : ""
     def ras_pyramid_opts = Helpers.pyramidArgs(params, '--n-levels')
     """
-    # ras_reject_yaw 1
+    # ras_reject_yaw 1, ras_initial_rotation_as_previewed 1
     linum-align-to-ras ${stacked_zarr} ${subject_name}_ras.ome.zarr \
         --allen-resolution ${params.allen_resolution} \
         --metric ${params.allen_metric} \

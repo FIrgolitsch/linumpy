@@ -329,11 +329,33 @@ class TestRegisterRigidToAllen:
             max_rotation_deg=25.0,
         )
 
-        np.testing.assert_allclose(transform.GetParameters()[:3], [0.0, 0.0, np.deg2rad(45.0)], atol=1e-12)
+        # The transform maps template points to brain points: the inverse of the turn of the brain.
+        np.testing.assert_allclose(transform.GetParameters()[:3], [0.0, 0.0, np.deg2rad(-45.0)], atol=1e-12)
         output = capsys.readouterr().out
         assert "Rejecting registration" in output
         assert "more than 25°" in output
         assert "--max-rotation-deg" in output
+
+    def test_the_registration_starts_from_the_pose_the_hint_describes(self, monkeypatch):
+        """Resampled with the starting transform, the brain is turned as the hint says, also about three axes."""
+        monkeypatch.setattr(allen, "_rigid_yaw_exceeds", lambda *_args, **_kwargs: True)
+        moving = _make_synthetic_brain((10, 10, 10), spacing=(0.2, 0.2, 0.2))
+        hint_deg = (-34.7, 44.6, 2.3)
+
+        transform, _stop, _err = allen.register_3d_rigid_to_allen(
+            moving_image=moving,
+            moving_spacing=(0.2, 0.2, 0.2),
+            allen_resolution=100,
+            metric="MSE",
+            max_iterations=1,
+            initial_rotation_deg=hint_deg,
+        )
+
+        hint = sitk.Euler3DTransform()
+        hint.SetRotation(*[float(np.deg2rad(angle)) for angle in hint_deg])
+        start = np.array(transform.GetMatrix()).reshape(3, 3)
+        # Template point -> brain point is the inverse of the turn of the brain.
+        np.testing.assert_allclose(start @ np.array(hint.GetMatrix()).reshape(3, 3), np.eye(3), atol=1e-9)
 
     def test_downsamples_allen_when_moving_is_coarser(self, capsys):
         """If moving resolution > allen resolution, allen must be downsampled."""
