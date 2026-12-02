@@ -68,7 +68,6 @@ workflow {
         // normalisation of those slices get their own option.
         def faceAbove = Helpers.sliceConfigFlagged(slice_config_path, 'face_above_window')
         Helpers.setFaceAboveWindow(faceAbove)
-        Helpers.setOutlineMargin(params.normalize_outline_margin)
         if (faceAbove) {
             sliceConfigLabel += "; cut face above the window: ${faceAbove.sort().join(' ')}"
         }
@@ -1141,7 +1140,8 @@ process normalize {
     script:
     def gpu_flag = params.use_gpu ? "--use_gpu" : "--no-use_gpu"
     // Slabs flagged face_above_window in slice_config.csv keep their dim tissue. Empty for every other slice.
-    def face_flag = Helpers.normalizeFaceArg(slice_id)
+    // The parameter is read here, in the process, so that a new value runs the tasks again.
+    def face_flag = Helpers.normalizeFaceArg(slice_id, params.normalize_outline_margin)
     """
     linum-normalize-intensities-per-slice ${image} "slice_z${slice_id}_normalize.ome.zarr" \
         --percentile_max ${params.clip_percentile_upper} ${gpu_flag} --n_levels 0${face_flag}
