@@ -64,6 +64,13 @@ workflow {
         slicesToUse = parsed.use
         def total = slicesToUse.size() + parsed.excluded.size()
         sliceConfigLabel = "${slice_config_path} (${total} entries: ${slicesToUse.size()} included, ${parsed.excluded.size()} excluded)"
+        // Slabs whose cut face is above the depth window (face_above_window): the crop and the
+        // normalisation of those slices get their own option.
+        def faceAbove = Helpers.sliceConfigFlagged(slice_config_path, 'face_above_window')
+        Helpers.setFaceAboveWindow(faceAbove)
+        if (faceAbove) {
+            sliceConfigLabel += "; cut face above the window: ${faceAbove.sort().join(' ')}"
+        }
     }
     else if (params.slice_config) {
         error("Slice config file not found: ${slice_config_path}")
@@ -1071,11 +1078,14 @@ process crop_interface {
 
     script:
     def tilt_flag = params.crop_interface_flatten_tilt ? "--flatten_tilt " : ""
+    // Slabs flagged face_above_window in slice_config.csv keep the window from its first plane.
+    // Empty for every other slice, so their command, and their cached task, is unchanged.
+    def surface_flag = Helpers.cropSurfaceArg(slice_id)
     """
     linum-crop-3d-mosaic-below-interface ${image} "slice_z${slice_id}_crop_interface.ome.zarr" \
         --depth ${params.crop_interface_out_depth} \
         --crop_before_interface \
-        ${tilt_flag}--percentile_max ${params.clip_percentile_upper} --n_levels 0
+        ${tilt_flag}${surface_flag}--percentile_max ${params.clip_percentile_upper} --n_levels 0
     """
 
     stub:
@@ -1129,9 +1139,11 @@ process normalize {
 
     script:
     def gpu_flag = params.use_gpu ? "--use_gpu" : "--no-use_gpu"
+    // Slabs flagged face_above_window in slice_config.csv keep their dim tissue. Empty for every other slice.
+    def face_flag = Helpers.normalizeFaceArg(slice_id)
     """
     linum-normalize-intensities-per-slice ${image} "slice_z${slice_id}_normalize.ome.zarr" \
-        --percentile_max ${params.clip_percentile_upper} ${gpu_flag} --n_levels 0
+        --percentile_max ${params.clip_percentile_upper} ${gpu_flag} --n_levels 0${face_flag}
     """
 
     stub:

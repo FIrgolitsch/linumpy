@@ -326,3 +326,44 @@ def test_cuts_between_leaves_out_slices_that_share_their_face_with_the_next(tmp_
     old = tmp_path / "old.csv"
     _write(old, ["slice_id", "use"], [{"slice_id": "21", "use": "true"}])
     assert slice_config.same_face_slices(old) == set()
+
+
+def test_face_above_window_slices_reads_the_flag(tmp_path: Path):
+    src = tmp_path / "slice_config.csv"
+    _write(
+        src,
+        ["slice_id", "use", "notes", "face_above_window"],
+        [
+            {"slice_id": "18", "use": "true", "notes": "window below the face, set by hand", "face_above_window": "true"},
+            {"slice_id": "19", "use": "true", "face_above_window": "TRUE"},
+            {"slice_id": "22", "use": "true", "face_above_window": ""},
+        ],
+    )
+    assert slice_config.face_above_window_slices(src) == {"18", "19"}
+    old = tmp_path / "old.csv"
+    _write(old, ["slice_id", "use"], [{"slice_id": "19", "use": "true"}])
+    assert slice_config.face_above_window_slices(old) == set()
+
+
+def test_depth_step_overrides_reads_whole_planes_of_one_or_more(tmp_path: Path):
+    src = tmp_path / "slice_config.csv"
+    header = ["slice_id", "use", "depth_step_override"]
+    _write(
+        src,
+        header,
+        [
+            {"slice_id": "19", "use": "true"},
+            {"slice_id": "20", "use": "false"},
+            {"slice_id": "22", "use": "true", "depth_step_override": "22"},
+            {"slice_id": "23", "use": "true", "depth_step_override": "18.0"},
+        ],
+    )
+    assert slice_config.depth_step_overrides(src) == {"22": 22, "23": 18}
+    old = tmp_path / "old.csv"
+    _write(old, ["slice_id", "use"], [{"slice_id": "22", "use": "true"}])
+    assert slice_config.depth_step_overrides(old) == {}
+    for bad_value in ("21.5", "0", "-10", "deep"):
+        bad = tmp_path / f"bad_{bad_value}.csv"
+        _write(bad, header, [{"slice_id": "22", "use": "true", "depth_step_override": bad_value}])
+        with pytest.raises(ValueError, match="slice 22"):
+            slice_config.depth_step_overrides(bad)

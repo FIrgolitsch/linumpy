@@ -453,3 +453,55 @@ def test_stack_counts_one_interval_across_a_slice_that_shares_its_face_with_the_
     assert rows["03"]["depth_step_planes"] == "21"
     assert rows["03"]["depth_step_source"] == "measured"
     assert rows["02"]["same_face_as_next"] == "true"
+
+
+def test_stack_puts_a_slab_at_the_depth_step_set_in_the_slice_config(script_runner, tmp_path):
+    """Slice 3 starts 8 planes under slice 1 (slice 2 is left out): no interval count and no match gives that."""
+    import dask.array as da
+    import zarr
+
+    from linumpy.io import slice_config as slice_config_io
+    from linumpy.io.zarr import read_omezarr, save_omezarr
+
+    block = _textured_block(130)
+    slices_dir = tmp_path / "slices"
+    slices_dir.mkdir()
+    for index, top in ((0, 0), (1, 20), (3, 28)):
+        save_omezarr(da.from_array(block[top : top + 44]), slices_dir / f"slice_z{index:02d}.ome.zarr", (0.01, 0.01, 0.01))
+    shifts = tmp_path / "shifts_xy.csv"
+    shifts.write_text("fixed_id,moving_id,x_shift,y_shift,x_shift_mm,y_shift_mm,reliable\n0,1,0,0,0,0,1\n1,3,0,0,0,0,1\n")
+    config = tmp_path / "slice_config.csv"
+    config.write_text("slice_id,use,depth_step_override\n00,true,\n01,true,\n02,false,\n03,true,8\n")
+    stamped = tmp_path / "slice_config_stacked.csv"
+    out = tmp_path / "stack.ome.zarr"
+    ret = script_runner.run(
+        [
+            "linum-stack-slices-motor",
+            str(slices_dir),
+            str(shifts),
+            str(out),
+            "--use_expected_overlap",
+            "--no_xy_shift",
+            "--blend",
+            "--no-local_depth_gain",
+            "--z_step_from_structure",
+            "--z_step_search_vox",
+            "8",
+            "--slice_config",
+            str(config),
+            "--slice_config_out",
+            str(stamped),
+        ]
+    )
+    assert ret.success, ret.stderr
+    rows = slice_config_io.read(stamped)
+    assert rows["03"]["depth_step_planes"] == "8"
+    assert rows["03"]["depth_step_source"] == "slice config (depth_step_override)"
+    assert rows["03"]["depth_planes_left_out"] == "0"
+    assert rows["01"]["depth_step_source"] == "measured"
+    assert zarr.open_group(str(out), mode="r").attrs["slab_z_starts"] == [0, 20, 28]
+    stack, _ = read_omezarr(out, level=0)
+    stack = np.asarray(stack[:])
+    assert stack.shape[0] == 28 + 44
+    for plane in (5, 22, 30, 45, 65):
+        assert _plane_correlation(stack[plane], block[plane]) > 0.97, plane

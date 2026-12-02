@@ -493,7 +493,8 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional slice_config.csv. Slices with use=false OR auto_excluded=true\n"
         "have their transforms force-skipped (motor-only positioning). Replaces\n"
-        "the legacy --force_skip_slices CSV. A slice with same_face_as_next=true\n"
+        "the legacy --force_skip_slices CSV. A value in depth_step_override sets\n"
+        "the depth step into that slice by hand. A slice with same_face_as_next=true\n"
         "shows the block face of the slice after it (a second scan, no cut), so\n"
         "the step to that slice is not counted as a slicing interval. [%(default)s]",
     )
@@ -896,6 +897,15 @@ def main() -> None:
         if same_face_ids:
             logger.info("slice_config: no cut between these slices and the next one: %s", sorted(same_face_ids))
 
+    # Joints whose depth step is set by hand (depth_step_override), by the slice below the joint.
+    depth_step_overrides: dict[int, int] = {}
+    if args.slice_config and Path(args.slice_config).exists():
+        depth_step_overrides = {
+            int(sid): step for sid, step in slice_config_io.depth_step_overrides(Path(args.slice_config)).items()
+        }
+        if depth_step_overrides:
+            logger.info("slice_config: depth step set by hand (slice: planes): %s", depth_step_overrides)
+
     measured_z_steps: dict = {}
     # What was decided for the depth of each slab, for --slice_config_out.
     depth_trace: dict = {}
@@ -981,7 +991,22 @@ def main() -> None:
             id_step = slice_config_io.cuts_between(prev_id, slice_id, same_face_ids)
             overlap = expected_z_overlap(prev_vol.shape[0], moving_z or 0, interval_voxels, id_step)
             corr = 0.0
-            if args.z_step_from_structure and id_step == 1:
+            forced_step = depth_step_overrides.get(slice_id)
+            if forced_step is not None:
+                # Set by hand: no match, no interval count, and no plane of the
+                # incoming slab left out.
+                overlap = expected_z_overlap(prev_vol.shape[0], moving_z or 0, forced_step, 1)
+                depth_trace[slice_id] = (forced_step, "slice config (depth_step_override)")
+                logger.info(
+                    "Slice %s: Z step %s planes set in the slice config (from slice %s; %s interval%s would be %s)",
+                    slice_id,
+                    forced_step,
+                    prev_id,
+                    id_step,
+                    "s" if id_step > 1 else "",
+                    interval_voxels * id_step,
+                )
+            elif args.z_step_from_structure and id_step == 1:
                 step, step_info = find_z_step_structure(
                     prev_vol,
                     vol,
@@ -1053,7 +1078,7 @@ def main() -> None:
                 )
             else:
                 depth_trace[slice_id] = (interval_voxels, "interval")
-            if id_step > 1:
+            if id_step > 1 and forced_step is None:
                 logger.info(
                     "Slice %s→%s: missing-slice gap (id_step=%s), expected overlap=%s vx (negative = empty Z, not glued)",
                     prev_id,

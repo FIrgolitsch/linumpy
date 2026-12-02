@@ -15,6 +15,7 @@ def normalize_volume(
     vol: np.ndarray,
     agarose_mask: np.ndarray,
     percentile_max: float = 99.9,
+    tissue_mask: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """
     Normalize volume intensities based on agarose background.
@@ -35,6 +36,13 @@ def normalize_volume(
         2D binary mask indicating agarose regions (shape Y, X).
     percentile_max : float
         Values above this percentile will be clipped per slice. Default 99.9.
+    tissue_mask : np.ndarray or None
+        2D mask of the section (shape Y, X), for a slab whose tissue is dimmer
+        than the agarose in its deeper planes (cut face above the depth
+        window). The floor of each slice is then the lower of the agarose
+        median and the 1st percentile inside the mask, so the dim tissue is
+        kept, and everything outside the mask is set to 0. Default None: the
+        agarose median is the floor everywhere.
 
     Returns
     -------
@@ -51,10 +59,17 @@ def normalize_volume(
 
     # Per-slice agarose-median floor
     background_thresholds = np.array([np.median(s[agarose_mask]) for s in vol])
+    keep_dim_tissue = tissue_mask is not None and bool(tissue_mask.any())
+    if keep_dim_tissue:
+        inside_floor = np.array([np.percentile(s[tissue_mask], 1.0) for s in vol])
+        background_thresholds = np.minimum(background_thresholds, inside_floor)
     vol = np.clip(vol, background_thresholds[:, None, None], None)
 
     # Subtract per-slice agarose floor so background voxels become exactly 0
     vol = vol - background_thresholds[:, None, None]
+    if keep_dim_tissue:
+        # The floor is below the agarose here: the agarose is removed by the mask.
+        vol[:, ~tissue_mask] = 0.0
 
     # Single global divisor: preserves relative inter-section brightness.
     # Use the 90th percentile of per-slice spans rather than the maximum so that

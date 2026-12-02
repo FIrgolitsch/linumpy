@@ -59,11 +59,13 @@ CANONICAL_COLUMNS: list[str] = [
     "interpolation_fallback_reason",
     "signal_lost",
     "same_face_as_next",
+    "face_above_window",
     "galvo_shift_override",
     "shift_override_from",
     "shift_override_x_mm",
     "shift_override_y_mm",
     "shift_override_source",
+    "depth_step_override",
     "depth_step_planes",
     "depth_step_source",
     "depth_planes_left_out",
@@ -413,6 +415,49 @@ def same_face_slices(path: Path) -> set[str]:
     """
     rows = read(path)
     return {sid for sid, row in rows.items() if get_flag(row, "same_face_as_next")}
+
+
+def face_above_window_slices(path: Path) -> set[str]:
+    """Return slice IDs flagged ``face_above_window=true``.
+
+    The cut face of such a slab lies above the depth window: the window shows
+    tissue from its first plane on, and no surface to find. The interface crop
+    starts at the first plane of the window for these slabs, and the
+    normalisation keeps the dim tissue inside the outline of the section. The
+    flag is set by hand. A file without the column flags no slice.
+    """
+    rows = read(path)
+    return {sid for sid, row in rows.items() if get_flag(row, "face_above_window")}
+
+
+def depth_step_overrides(path: Path) -> dict[str, int]:
+    """Return the depth step set by hand, in planes, for the slices that have one.
+
+    A value in ``depth_step_override`` is the number of planes from the first
+    plane of the slab above (the last used slice before this one) to the first
+    plane of this slab. It replaces the depth match and the slicing interval at
+    that joint. A file without the column gives an empty dict.
+
+    Raises
+    ------
+    ValueError
+        When a value is not a whole number of at least 1.
+    """
+    found: dict[str, int] = {}
+    for sid, row in read(path).items():
+        cell = str(row.get("depth_step_override", "") or "").strip()
+        if not cell:
+            continue
+        try:
+            value = float(cell)
+        except ValueError as error:
+            msg = f"slice {sid}: depth_step_override is not a number ({cell!r})"
+            raise ValueError(msg) from error
+        if value != int(value) or value < 1:
+            msg = f"slice {sid}: depth_step_override has to be a whole number of planes, 1 or more ({cell!r})"
+            raise ValueError(msg)
+        found[sid] = int(value)
+    return found
 
 
 def cuts_between(first_id: int, second_id: int, same_face: Iterable[object] = ()) -> int:

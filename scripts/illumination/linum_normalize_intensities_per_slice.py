@@ -18,6 +18,7 @@ from typing import Any
 
 import dask.array as da
 import numpy as np
+from scipy import ndimage as ndi
 
 from linumpy.gpu import GPU_AVAILABLE, print_gpu_info
 from linumpy.gpu.array_ops import threshold_otsu
@@ -38,6 +39,20 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--use_gpu", default=True, action=argparse.BooleanOptionalAction, help="Use GPU acceleration if available.")
     p.add_argument("--verbose", action="store_true", help="Print GPU information.")
     p.add_argument("--n_levels", type=int, default=3, help="Number of levels in pyramid representation. [%(default)s]")
+    p.add_argument(
+        "--face_above_window",
+        action="store_true",
+        help="The cut face of this slab is above the depth window (face_above_window in\n"
+        "slice_config.csv): the tissue is brightest in the first planes and falls below the\n"
+        "agarose level deeper down. The section is outlined on the first planes, the dim\n"
+        "tissue inside the outline is kept and everything outside it is set to 0.",
+    )
+    p.add_argument(
+        "--outline_planes",
+        type=int,
+        default=15,
+        help="With --face_above_window: number of first planes the section is outlined on. [%(default)s]",
+    )
     return p
 
 
@@ -48,6 +63,23 @@ def get_agarose_mask(vol: Any, smoothing_sigma: float, use_gpu: bool = True) -> 
     threshold = threshold_otsu(reference_smooth[reference > 0], use_gpu=use_gpu)
     agarose_mask = np.logical_and(reference_smooth < threshold, reference > 0)
     return agarose_mask, float(threshold)
+
+
+def get_section_mask(vol: Any, smoothing_sigma: float, n_planes: int, use_gpu: bool = True) -> tuple[Any, Any, float]:
+    """Outline the section on the first planes of a slab; return (section mask, agarose mask, threshold).
+
+    For a slab whose cut face is above the depth window. The first planes are
+    the shallowest tissue of the slab, far brighter than the agarose over the
+    whole section; the mean over all planes is not, because the deeper tissue is
+    dimmer than the agarose. Gaps in the outline are closed and holes filled.
+    """
+    footprint = np.mean(vol, axis=0) > 0
+    reference = np.mean(vol[: max(1, n_planes)], axis=0)
+    reference_smooth = np.asarray(gaussian_filter(reference, sigma=smoothing_sigma, use_gpu=use_gpu))
+    threshold = float(threshold_otsu(reference_smooth[footprint], use_gpu=use_gpu))
+    section = np.logical_and(reference_smooth >= threshold, footprint)
+    section = ndi.binary_fill_holes(np.logical_or(ndi.binary_closing(section, iterations=5), section))
+    return section, np.logical_and(footprint, ~section), threshold
 
 
 def main() -> None:
@@ -66,9 +98,20 @@ def main() -> None:
     vol, res = read_omezarr(args.in_image, level=0)
     vol_data = vol[:]
 
-    agarose_mask, otsu_threshold = get_agarose_mask(vol_data, args.sigma, use_gpu=use_gpu)
-
-    vol_normalized, background_thresholds = normalize_volume(vol_data, agarose_mask, args.percentile_max)
+    if args.face_above_window:
+        section_mask, agarose_mask, otsu_threshold = get_section_mask(
+            vol_data, args.sigma, args.outline_planes, use_gpu=use_gpu
+        )
+        print(
+            f"Cut face above the window: section outlined on the first {args.outline_planes} planes, "
+            f"{int(section_mask.sum())} of {section_mask.size} columns are tissue"
+        )
+        vol_normalized, background_thresholds = normalize_volume(
+            vol_data, agarose_mask, args.percentile_max, tissue_mask=section_mask
+        )
+    else:
+        agarose_mask, otsu_threshold = get_agarose_mask(vol_data, args.sigma, use_gpu=use_gpu)
+        vol_normalized, background_thresholds = normalize_volume(vol_data, agarose_mask, args.percentile_max)
 
     save_omezarr(da.from_array(vol_normalized), args.out_image, res, n_levels=args.n_levels)
 

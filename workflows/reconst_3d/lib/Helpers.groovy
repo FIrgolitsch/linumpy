@@ -16,7 +16,9 @@ import org.slf4j.LoggerFactory
  *                             parseDebugSlices
  *   - Path utilities        : normalizePath, joinPath, resolveSubjectName,
  *                             partitionSlicesAndTransforms
- *   - Slice config parsing  : parseSliceConfig
+ *   - Slice config parsing  : parseSliceConfig, sliceConfigFlagged,
+ *                             setFaceAboveWindow, cropSurfaceArg,
+ *                             normalizeFaceArg
  *   - CLI flag builders     : pyramidArgs, annotatedScreenshotArgs,
  *                             diagEnabled, stack*Args (option builders for
  *                             linum_stack_slices_motor.py)
@@ -212,6 +214,65 @@ class Helpers {
             }
         }
         return [use: slicesToUse, excluded: slicesExcluded]
+    }
+
+    /**
+     * Slice numbers whose `column` is truthy in slice_config.csv. Empty when the
+     * file or the column is missing. Cells are split on the commas that are not
+     * inside a quoted cell (the notes can hold commas).
+     */
+    static Set<Integer> sliceConfigFlagged(String configPath, String column) {
+        def flagged = [] as Set<Integer>
+        def f = new File(configPath)
+        if (!f.exists()) {
+            return flagged
+        }
+        def truthy = ['true', '1', 'yes', 'y', 't'] as Set
+        def separator = /,(?=(?:[^"]*"[^"]*")*[^"]*$)/
+        def lines = f.readLines().findAll { line -> line.trim() }
+        if (!lines) {
+            return flagged
+        }
+        def header = lines[0].split(separator, -1).collect { cell -> cell.replace('"', '').trim() }
+        def idColumn = header.indexOf('slice_id')
+        def flagColumn = header.indexOf(column)
+        if (idColumn < 0 || flagColumn < 0) {
+            return flagged
+        }
+        lines.drop(1).each { line ->
+            def cells = line.split(separator, -1)
+            def value = cells.size() > flagColumn ? cells[flagColumn].replace('"', '').trim().toLowerCase() : ''
+            def id = cells[idColumn].replace('"', '').trim()
+            if (truthy.contains(value) && id.isNumber()) {
+                flagged.add(new BigDecimal(id).intValue())
+            }
+        }
+        return flagged
+    }
+
+    // Slices flagged face_above_window in slice_config.csv: their cut face is above
+    // the depth window. Set once by the workflow and read where the commands of the
+    // crop and of the normalisation are written. It is not a task input: the command
+    // of a slice without the flag stays as it was, and so does its cached task.
+    private static Set<Integer> faceAboveWindow = [] as Set<Integer>
+
+    static void setFaceAboveWindow(Set<Integer> ids) {
+        faceAboveWindow = ids
+    }
+
+    static boolean isFaceAboveWindow(slice_id) {
+        def id = slice_id.toString().trim()
+        return id.isInteger() && faceAboveWindow.contains(id.toInteger())
+    }
+
+    /** Crop option of a slab whose cut face is above the window: keep the window from its first plane. */
+    static String cropSurfaceArg(slice_id) {
+        return isFaceAboveWindow(slice_id) ? '--surface_index 0 ' : ''
+    }
+
+    /** Normalisation option of a slab whose cut face is above the window: keep the dim tissue inside the outline. */
+    static String normalizeFaceArg(slice_id) {
+        return isFaceAboveWindow(slice_id) ? ' --face_above_window' : ''
     }
 
     // -------------------------------------------------------------------------

@@ -338,3 +338,26 @@ def test_apply_zprofile_smoothing_equalize_flattens_sawtooth():
 
 
 # ---------------------------------------------------------------------------
+
+
+def test_normalize_volume_keeps_tissue_dimmer_than_the_agarose_inside_the_section_mask():
+    """A slab whose deeper planes are dimmer in the tissue than in the agarose: zero without the mask, kept with it."""
+    rng = np.random.default_rng(3)
+    shape = (12, 48, 48)
+    section = np.zeros(shape[1:], dtype=bool)
+    section[10:38, 10:38] = True
+    vol = np.full(shape, 3.0, dtype=np.float32)  # agarose
+    tissue_level = np.linspace(8.0, 1.5, shape[0], dtype=np.float32)  # falls below the agarose half way down
+    texture = 1.0 + 0.2 * rng.random(shape).astype(np.float32)
+    vol[:, section] = (tissue_level[:, None, None] * texture)[:, section]
+
+    plain, _ = normalize_volume(vol.copy(), ~section)
+    kept, floors = normalize_volume(vol.copy(), ~section, tissue_mask=section)
+
+    deep = slice(10, 12)
+    assert float(np.mean(plain[deep][:, section] > 0)) < 0.05
+    assert float(np.mean(kept[deep][:, section] > 0)) > 0.95
+    assert float(np.abs(kept[:, ~section]).max()) == 0.0
+    # The floor of the deep planes is below the agarose level; the bright planes are as before.
+    assert floors[-1] < 3.0
+    np.testing.assert_allclose(kept[0][section], plain[0][section], rtol=1e-5)

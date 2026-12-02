@@ -79,6 +79,15 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "OCT tissue/water interface is always near the top of the A-scan;\n"
         "values past this fraction are treated as detection failures. [%(default)s]",
     )
+    p.add_argument(
+        "--surface_index",
+        type=int,
+        default=None,
+        help="Take this plane as the surface: no detection and no levelling. For a slab whose\n"
+        "cut face is above the depth window (face_above_window in slice_config.csv), 0 keeps\n"
+        "the window from its first plane; the detection otherwise returns the mean of what\n"
+        "it finds at the rim and drops the brightest planes. [%(default)s]",
+    )
     return p
 
 
@@ -97,31 +106,37 @@ def main() -> None:
     # res may be stored in mm (NGFF convention) or µm (legacy). Convert to µm.
     resolution_um = res[0] * 1000 if resolution_is_mm(res) else float(res[0])
 
-    if args.flatten_tilt:
-        plane, tilt = fit_surface_tilt(vol_data, max_depth_fraction=max(args.max_interface_depth_fraction, 0.75))
-        summary = (
-            f"tilt {tilt['tilt_y']:+.1f} / {tilt['tilt_x']:+.1f} planes per 1000 voxels (Y / X), "
-            f"span {tilt['span']:.1f} planes, {100 * tilt['inliers']:.0f} % of tissue A-lines within 3 planes"
-        )
-        if plane is None:
-            print(f"Surface tilt not fitted: {summary}")
-        elif tilt["span"] < args.flatten_tilt_min_span:
-            print(f"Surface left as it is: {summary}")
-        else:
-            print(f"Surface levelled: {summary}")
-            vol_data = flatten_surface_tilt(vol_data, plane, tilt["reference"])
+    if args.surface_index is not None:
+        avg_iface = max(0, min(args.surface_index, vol_shape[0] - 1))
+        print(f"Surface set by hand at plane {avg_iface}: no detection, no levelling")
+        first = avg_iface if args.crop_before_interface else 0
+        vol_crop = np.asarray(vol_data[first : avg_iface + round(args.depth / resolution_um)], dtype=np.float32)
+    else:
+        if args.flatten_tilt:
+            plane, tilt = fit_surface_tilt(vol_data, max_depth_fraction=max(args.max_interface_depth_fraction, 0.75))
+            summary = (
+                f"tilt {tilt['tilt_y']:+.1f} / {tilt['tilt_x']:+.1f} planes per 1000 voxels (Y / X), "
+                f"span {tilt['span']:.1f} planes, {100 * tilt['inliers']:.0f} % of tissue A-lines within 3 planes"
+            )
+            if plane is None:
+                print(f"Surface tilt not fitted: {summary}")
+            elif tilt["span"] < args.flatten_tilt_min_span:
+                print(f"Surface left as it is: {summary}")
+            else:
+                print(f"Surface levelled: {summary}")
+                vol_data = flatten_surface_tilt(vol_data, plane, tilt["reference"])
 
-    vol_crop, avg_iface = crop_below_interface(
-        vol_data,
-        depth_um=args.depth,
-        resolution_um=resolution_um,
-        sigma_xy=args.sigma_xy,
-        sigma_z=args.sigma_z,
-        crop_before_interface=args.crop_before_interface,
-        percentile_clip=args.percentile_max if args.percentile_max is not None else None,
-        max_interface_depth_fraction=args.max_interface_depth_fraction,
-    )
-    print(f"Average surface depth: {avg_iface} voxels")
+        vol_crop, avg_iface = crop_below_interface(
+            vol_data,
+            depth_um=args.depth,
+            resolution_um=resolution_um,
+            sigma_xy=args.sigma_xy,
+            sigma_z=args.sigma_z,
+            crop_before_interface=args.crop_before_interface,
+            percentile_clip=args.percentile_max if args.percentile_max is not None else None,
+            max_interface_depth_fraction=args.max_interface_depth_fraction,
+        )
+        print(f"Average surface depth: {avg_iface} voxels")
 
     # Compute number of Z-slices for desired depth (um / um-per-voxel)
     depth_px = round(args.depth / resolution_um)
