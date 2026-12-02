@@ -68,6 +68,7 @@ workflow {
         // normalisation of those slices get their own option.
         def faceAbove = Helpers.sliceConfigFlagged(slice_config_path, 'face_above_window')
         Helpers.setFaceAboveWindow(faceAbove)
+        Helpers.setOutlineMargin(params.normalize_outline_margin)
         if (faceAbove) {
             sliceConfigLabel += "; cut face above the window: ${faceAbove.sort().join(' ')}"
         }

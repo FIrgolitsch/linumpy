@@ -785,6 +785,7 @@ Key defaults from `workflows/reconst_3d/nextflow.config`:
 | `compensate_attenuation_calibrate_strength` | false | 3c |
 | `compensate_attenuation_tissue_mask` | voxel | 3c |
 | `clip_percentile_upper` | 99.9 | 3d |
+| `normalize_outline_margin` | 1.2 | 3d |
 | `detect_rehoming` | true | 4a |
 | `rehoming_return_fraction` | 0.4 | 4a |
 | `interpolate_missing_slices` | true | 5 |

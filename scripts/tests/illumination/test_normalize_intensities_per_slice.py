@@ -25,6 +25,50 @@ def _slab_without_a_cut_face() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     return vol, above, dome
 
 
+def test_outline_grows_into_dim_tissue_next_to_the_bright_tissue(script_runner, tmp_path):
+    import dask.array as da
+
+    from linumpy.io.zarr import read_omezarr, save_omezarr
+
+    # Agarose at 3, bright tissue and, beside it, tissue of the same section that is half as bright:
+    # the Otsu threshold falls between the two kinds of tissue.
+    rng = np.random.default_rng(5)
+    nz, ny, nx = 30, 96, 96
+    vol = np.full((nz, ny, nx), 3.0, dtype=np.float32) * (1.0 + 0.05 * rng.random((nz, ny, nx)).astype(np.float32))
+    texture = 1.0 + 0.1 * rng.random((nz, ny, nx)).astype(np.float32)
+    vol[:, 20:70, 20:50] = (np.linspace(12.0, 1.0, nz, dtype=np.float32)[:, None, None] * texture)[:, 20:70, 20:50]
+    vol[:, 20:70, 50:80] = (np.linspace(6.0, 1.0, nz, dtype=np.float32)[:, None, None] * texture)[:, 20:70, 50:80]
+    src = tmp_path / "slab.ome.zarr"
+    save_omezarr(da.from_array(vol), src, (0.01, 0.01, 0.01), n_levels=0)
+
+    def run(name: str, *extra: str) -> np.ndarray:
+        out = tmp_path / name
+        ret = script_runner.run(
+            [
+                "linum-normalize-intensities-per-slice",
+                str(src),
+                str(out),
+                "--no-use_gpu",
+                "--n_levels",
+                "0",
+                "--face_above_window",
+                *extra,
+            ]
+        )
+        assert ret.success, ret.stderr
+        result, _ = read_omezarr(out, level=0)
+        return np.asarray(result[:])
+
+    grown = run("grown.ome.zarr")
+    otsu_only = run("otsu.ome.zarr", "--outline_margin", "0")
+    dim = (slice(0, 10), slice(24, 66), slice(54, 76))
+    assert float(np.mean(otsu_only[dim] > 0)) == 0.0
+    assert float(np.mean(grown[dim] > 0)) > 0.95
+    # The agarose around the section stays out of the outline.
+    assert float(np.abs(grown[:, :14, :]).max()) == 0.0
+    assert float(np.abs(grown[:, :, 86:]).max()) == 0.0
+
+
 def test_face_above_window_keeps_dim_tissue_inside_the_section(script_runner, tmp_path):
     import dask.array as da
 

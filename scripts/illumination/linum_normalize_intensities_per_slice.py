@@ -19,6 +19,7 @@ from typing import Any
 import dask.array as da
 import numpy as np
 from scipy import ndimage as ndi
+from skimage.filters import apply_hysteresis_threshold
 
 from linumpy.gpu import GPU_AVAILABLE, print_gpu_info
 from linumpy.gpu.array_ops import threshold_otsu
@@ -54,6 +55,14 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         default=15,
         help="With --face_above_window: number of first planes in the outline of the section. [%(default)s]",
     )
+    p.add_argument(
+        "--outline_margin",
+        type=float,
+        default=1.2,
+        help="With --face_above_window: the outline grows from the bright tissue into the columns\n"
+        "next to it that are brighter than this many times the agarose level. 0 keeps the\n"
+        "outline at the Otsu threshold. [%(default)s]",
+    )
     return p
 
 
@@ -66,7 +75,9 @@ def get_agarose_mask(vol: Any, smoothing_sigma: float, use_gpu: bool = True) -> 
     return agarose_mask, float(threshold)
 
 
-def get_section_mask(vol: Any, smoothing_sigma: float, n_planes: int, use_gpu: bool = True) -> tuple[Any, Any, float]:
+def get_section_mask(
+    vol: Any, smoothing_sigma: float, n_planes: int, margin: float = 1.2, use_gpu: bool = True
+) -> tuple[Any, Any, float]:
     """Outline the section of a slab without a cut face in its window; return (section mask, agarose mask, threshold).
 
     Where the tissue starts above the window, the first planes are its
@@ -75,12 +86,25 @@ def get_section_mask(vol: Any, smoothing_sigma: float, n_planes: int, use_gpu: b
     surface lies deeper in the window, the first planes are empty and the mean
     over all planes shows the tissue. The outline is taken on the brighter of
     the two in every column. Gaps in it are closed and holes filled.
+
+    The Otsu threshold separates the brightest tissue from the rest, and dim
+    tissue of the same section falls under it. The agarose level is narrow (the
+    most frequent value under the threshold), so the outline grows from the
+    bright tissue into every connected column above ``margin`` times that
+    level.
     """
     footprint = np.mean(vol, axis=0) > 0
     reference = np.maximum(np.mean(vol[: max(1, n_planes)], axis=0), np.mean(vol, axis=0))
     reference_smooth = np.asarray(gaussian_filter(reference, sigma=smoothing_sigma, use_gpu=use_gpu))
     threshold = float(threshold_otsu(reference_smooth[footprint], use_gpu=use_gpu))
     section = np.logical_and(reference_smooth >= threshold, footprint)
+    below = reference_smooth[np.logical_and(footprint, ~section)]
+    if margin > 0 and below.size:
+        counts, edges = np.histogram(below, bins=200)
+        peak = int(np.argmax(counts))
+        agarose_level = float(edges[peak] + edges[peak + 1]) / 2.0
+        low = min(threshold, margin * agarose_level)
+        section = np.logical_and(apply_hysteresis_threshold(reference_smooth, low, threshold), footprint)
     section = ndi.binary_fill_holes(np.logical_or(ndi.binary_closing(section, iterations=5), section))
     return section, np.logical_and(footprint, ~section), threshold
 
@@ -103,7 +127,7 @@ def main() -> None:
 
     if args.face_above_window:
         section_mask, agarose_mask, otsu_threshold = get_section_mask(
-            vol_data, args.sigma, args.outline_planes, use_gpu=use_gpu
+            vol_data, args.sigma, args.outline_planes, args.outline_margin, use_gpu=use_gpu
         )
         print(
             f"Cut face above the window: section outlined on the first {args.outline_planes} planes and the whole depth, "

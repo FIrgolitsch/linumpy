@@ -17,7 +17,7 @@ import org.slf4j.LoggerFactory
  *   - Path utilities        : normalizePath, joinPath, resolveSubjectName,
  *                             partitionSlicesAndTransforms
  *   - Slice config parsing  : parseSliceConfig, sliceConfigFlagged,
- *                             setFaceAboveWindow, cropSurfaceArg,
+ *                             setFaceAboveWindow, setOutlineMargin, cropSurfaceArg,
  *                             normalizeFaceArg
  *   - CLI flag builders     : pyramidArgs, annotatedScreenshotArgs,
  *                             diagEnabled, stack*Args (option builders for
@@ -260,6 +260,13 @@ class Helpers {
         faceAboveWindow = ids
     }
 
+    private static String outlineMargin = ''
+
+    /** Margin over the agarose level of the section outline (normalize_outline_margin). */
+    static void setOutlineMargin(value) {
+        outlineMargin = value == null ? '' : value.toString().trim()
+    }
+
     static boolean isFaceAboveWindow(slice_id) {
         def id = slice_id.toString().trim()
         return id.isInteger() && faceAboveWindow.contains(id.toInteger())
@@ -272,7 +279,10 @@ class Helpers {
 
     /** Normalisation option of a slab whose cut face is above the window: keep the dim tissue inside the outline. */
     static String normalizeFaceArg(slice_id) {
-        return isFaceAboveWindow(slice_id) ? ' --face_above_window' : ''
+        if (!isFaceAboveWindow(slice_id)) {
+            return ''
+        }
+        return ' --face_above_window' + (outlineMargin ? " --outline_margin ${outlineMargin}" : '')
     }
 
     // -------------------------------------------------------------------------

@@ -201,6 +201,7 @@ nextflow run soct_3d_reconst.nf \
 |-----------|---------|-------------|
 | `resolution` | `10` | Target resolution (µm/pixel) |
 | `clip_percentile_upper` | `99.9` | Upper percentile for intensity clipping |
+| `normalize_outline_margin` | `1.2` | Slabs flagged `face_above_window` in `slice_config.csv`: the section outline grows from the bright tissue into connected columns above this many times the agarose level (`0` = stop at the Otsu threshold) |
 | `fix_illum_enabled` | `true` | Fix illumination inhomogeneity (BaSiC). Runs on resampled tiles **before** focal-curvature correction. |
 | `fix_curvature_enabled` | `false` | Detect and compensate focal curvature artifacts (after illumination correction) |
 | `fix_curvature_before_illum` | `false` | Roll the focal curvature flat before the illumination fit instead of after. Use with `fix_illum_per_z_fit`: a per-plane flat-field followed by the roll leaves a ramp across every tile. |
