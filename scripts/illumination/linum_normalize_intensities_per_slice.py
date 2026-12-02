@@ -44,14 +44,15 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="The cut face of this slab is above the depth window (face_above_window in\n"
         "slice_config.csv): the tissue is brightest in the first planes and falls below the\n"
-        "agarose level deeper down. The section is outlined on the first planes, the dim\n"
-        "tissue inside the outline is kept and everything outside it is set to 0.",
+        "agarose level deeper down. The section is outlined on the first planes (and on the\n"
+        "whole depth, for an uncut surface that lies deeper in the window), the dim tissue\n"
+        "inside the outline is kept and everything outside it is set to 0.",
     )
     p.add_argument(
         "--outline_planes",
         type=int,
         default=15,
-        help="With --face_above_window: number of first planes the section is outlined on. [%(default)s]",
+        help="With --face_above_window: number of first planes in the outline of the section. [%(default)s]",
     )
     return p
 
@@ -66,15 +67,17 @@ def get_agarose_mask(vol: Any, smoothing_sigma: float, use_gpu: bool = True) -> 
 
 
 def get_section_mask(vol: Any, smoothing_sigma: float, n_planes: int, use_gpu: bool = True) -> tuple[Any, Any, float]:
-    """Outline the section on the first planes of a slab; return (section mask, agarose mask, threshold).
+    """Outline the section of a slab without a cut face in its window; return (section mask, agarose mask, threshold).
 
-    For a slab whose cut face is above the depth window. The first planes are
-    the shallowest tissue of the slab, far brighter than the agarose over the
-    whole section; the mean over all planes is not, because the deeper tissue is
-    dimmer than the agarose. Gaps in the outline are closed and holes filled.
+    Where the tissue starts above the window, the first planes are its
+    shallowest tissue, far brighter than the agarose; the mean over all planes
+    is not, because the deeper tissue is dimmer than the agarose. Where an uncut
+    surface lies deeper in the window, the first planes are empty and the mean
+    over all planes shows the tissue. The outline is taken on the brighter of
+    the two in every column. Gaps in it are closed and holes filled.
     """
     footprint = np.mean(vol, axis=0) > 0
-    reference = np.mean(vol[: max(1, n_planes)], axis=0)
+    reference = np.maximum(np.mean(vol[: max(1, n_planes)], axis=0), np.mean(vol, axis=0))
     reference_smooth = np.asarray(gaussian_filter(reference, sigma=smoothing_sigma, use_gpu=use_gpu))
     threshold = float(threshold_otsu(reference_smooth[footprint], use_gpu=use_gpu))
     section = np.logical_and(reference_smooth >= threshold, footprint)
@@ -103,7 +106,7 @@ def main() -> None:
             vol_data, args.sigma, args.outline_planes, use_gpu=use_gpu
         )
         print(
-            f"Cut face above the window: section outlined on the first {args.outline_planes} planes, "
+            f"Cut face above the window: section outlined on the first {args.outline_planes} planes and the whole depth, "
             f"{int(section_mask.sum())} of {section_mask.size} columns are tissue"
         )
         vol_normalized, background_thresholds = normalize_volume(
