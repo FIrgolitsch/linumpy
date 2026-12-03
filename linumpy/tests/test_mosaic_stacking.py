@@ -1357,3 +1357,161 @@ def test_a_joint_made_on_moved_alines_hands_over_at_the_surface():
         values = out[depth == k]
         assert np.ptp(values) < 1e-6
         assert 0.2 - 1e-6 <= values[0] <= 0.4 + 1e-6
+
+
+def _decaying_slab(planes=40, size=32, level=0.3, decay=0.03, surface=0):
+    """A slab of one tissue whose brightness falls with the depth below its surface."""
+    depth = np.arange(planes, dtype=np.float32)[:, None, None] - surface
+    vol = np.where(depth >= 0, level * np.exp(-decay * np.maximum(depth, 0)), 0.0)
+    return (vol * np.ones((1, size, size))).astype(np.float32)
+
+
+def test_slab_depth_levels_are_read_from_the_surface_of_every_aline():
+    from linumpy.mosaic.stacking import slab_depth_levels
+
+    flat = _decaying_slab()
+    stepped = flat.copy()
+    stepped[:, :, 16:] = _decaying_slab(surface=5)[:, :, 16:]
+    level_flat, weight_flat = slab_depth_levels(flat, cell=8)
+    level_stepped, weight_stepped = slab_depth_levels(stepped, cell=8)
+    assert level_flat.shape == (40, 4, 4)
+    np.testing.assert_allclose(weight_flat, 1.0)
+    np.testing.assert_allclose(weight_stepped, 1.0)
+    # Five planes lower, the same level at the same depth below the surface.
+    np.testing.assert_allclose(level_stepped[:35], level_flat[:35], atol=1e-4)
+    np.testing.assert_allclose(level_flat[10], np.log(0.3) - 0.3, atol=1e-4)
+    # The planes that the lower half does not have are not measured there.
+    assert np.all(np.isnan(level_stepped[35:, :, 2:]))
+    assert np.all(np.isfinite(level_stepped[35:, :, :2]))
+
+
+def test_slab_depth_levels_count_the_voxels_at_zero():
+    from linumpy.mosaic.stacking import slab_depth_levels
+
+    vol = np.full((30, 32, 32), 0.3, dtype=np.float32)
+    # Deep in the slab every second voxel has dropped out.
+    vol[20:, ::2, :] = 0.0
+    level, weight = slab_depth_levels(vol, cell=8)
+    np.testing.assert_allclose(weight, 1.0)
+    np.testing.assert_allclose(level[10], np.log(0.3), atol=1e-5)
+    np.testing.assert_allclose(level[25], np.log(0.15), atol=1e-5)
+
+
+def test_slab_depth_levels_reject_a_plane_smaller_than_one_cell():
+    from linumpy.mosaic.stacking import slab_depth_levels
+
+    with pytest.raises(ValueError, match="smaller than one"):
+        slab_depth_levels(np.ones((4, 4, 4), dtype=np.float32), cell=8)
+
+
+def test_flatten_slab_depth_removes_the_trend_below_an_uneven_surface():
+    from linumpy.intensity.slab_harmonize import slab_depth_trends
+    from linumpy.mosaic.stacking import flatten_slab_depth, slab_depth_levels
+
+    slabs = []
+    for _ in range(6):
+        slab = _decaying_slab()
+        slab[:, :, 16:] = _decaying_slab(surface=5)[:, :, 16:]
+        slabs.append(slab)
+    measured = [slab_depth_levels(slab, cell=8) for slab in slabs]
+    trends, lost_from, _ = slab_depth_trends([m[0] for m in measured], [m[1] for m in measured], half_window=2)
+    out, lost_planes = flatten_slab_depth(slabs[0], trends[0], lost_from[0])
+    # One level over the depth, on both sides of the step in the surface.
+    np.testing.assert_allclose(out[8:38, :, :16], out[8, 0, 0], rtol=0.02)
+    np.testing.assert_allclose(out[13:38, :, 16:], out[8, 0, 0], rtol=0.02)
+    # Nothing was created above the surface, and nothing is lost in this slab.
+    assert not out[:5, :, 16:].any()
+    assert not lost_planes.any()
+    assert slabs[0][30, 0, 0] < 0.6 * slabs[0][8, 0, 0]
+
+
+def test_flatten_slab_depth_reports_the_lost_end_of_every_aline():
+    from linumpy.mosaic.stacking import flatten_slab_depth
+
+    slab = _decaying_slab()
+    slab[:, :, 16:] = _decaying_slab(surface=5)[:, :, 16:]
+    trend = np.zeros((40, 4, 4), dtype=np.float32)
+    lost_from = np.full((4, 4), 40, dtype=np.int32)
+    lost_from[:2] = 25
+    out, lost_planes = flatten_slab_depth(slab, trend, lost_from)
+    np.testing.assert_array_equal(out, slab)
+    # Lost from 25 planes below the surface: the last 15 planes, 10 where the surface lies 5 planes lower.
+    assert np.all(lost_planes[:16, :16] == 15)
+    assert np.all(lost_planes[:16, 16:] == 10)
+    assert not lost_planes[16:].any()
+
+
+def test_drop_lost_end_takes_only_what_the_incoming_slab_replaces():
+    from linumpy.mosaic.stacking import drop_lost_end
+
+    block = np.full((20, 4, 4), 0.2, dtype=np.float32)
+    block[12, 0, 0] = 0.0
+    lost = np.full((4, 4), np.inf, dtype=np.float32)
+    surface = np.full((4, 4), np.inf, dtype=np.float32)
+    lost[0] = 108.0
+    surface[0, :2] = 112.0
+    lost[1] = 100.0
+    surface[1] = 115.0
+    lost[2] = 105.0
+    drop = drop_lost_end(block, 100, lost, surface, max_gap=6)
+    # Lost from plane 108 and the incoming slab below it: everything from there on.
+    assert not drop[:8, 0, :2].any()
+    assert drop[8:, 0, 1].all()
+    # Background is not dropped.
+    assert not drop[12, 0, 0]
+    # No tissue in the incoming slab: the slab above is all there is.
+    assert not drop[:, 0, 2:].any()
+    assert not drop[:, 2].any()
+    # Lost long before the incoming surface: only a run that can be closed is opened.
+    assert not drop[:9, 1].any()
+    assert drop[9:, 1].all()
+    # Never lost.
+    assert not drop[:, 3].any()
+
+
+def test_fill_joint_gaps_closes_a_dropped_run_away_from_the_joint():
+    from linumpy.mosaic.stacking import fill_joint_gaps
+
+    block = np.full((20, 2, 2), 0.2, dtype=np.float32)
+    block[10:] = 0.4
+    block[12:15] = 0.0
+    alone, n_alone = fill_joint_gaps(block, joint=6, max_gap=6)
+    assert n_alone == 0
+    np.testing.assert_array_equal(alone, block)
+    also = np.zeros(block.shape, dtype=bool)
+    also[12:15, 0, 0] = True
+    filled, n_filled = fill_joint_gaps(block, joint=6, max_gap=6, also=also)
+    assert n_filled == 3
+    np.testing.assert_allclose(filled[12:15, 0, 0], 0.4)
+    assert not filled[12:15, 1, 1].any()
+    # A run that is too long stays open, dropped or not.
+    block[9:17] = 0.0
+    also[9:17, 0, 0] = True
+    _, n_long = fill_joint_gaps(block, joint=6, max_gap=6, also=also)
+    assert n_long == 0
+
+
+def test_level_joint_above_raises_the_slab_above_from_its_reference_depth():
+    from linumpy.mosaic.stacking import joint_level_field, level_joint
+
+    difference = 0.4
+    above = np.full((16, 32, 32), 0.2, dtype=np.float32)
+    overlap = np.full((8, 32, 32), 0.2, dtype=np.float32)
+    incoming = np.full((30, 32, 32), 0.2 * np.exp(difference), dtype=np.float32)
+    field = joint_level_field(overlap, incoming[:8])
+    assert field is not None
+    level_joint(above, overlap, incoming, field, planes=16, mode="above")
+    np.testing.assert_allclose(incoming, 0.2 * np.exp(difference), rtol=1e-6)
+    assert overlap.mean() == pytest.approx(incoming[0].mean(), rel=1e-4)
+    profile = above.mean(axis=(1, 2))
+    assert np.all(np.diff(profile) > 0)
+    assert profile[0] == pytest.approx(0.2 * np.exp(difference / 17), rel=1e-4)
+    assert profile[-1] < overlap.mean()
+
+
+def test_level_joint_rejects_an_unknown_mode():
+    from linumpy.mosaic.stacking import level_joint
+
+    one = np.ones((2, 8, 8), dtype=np.float32)
+    with pytest.raises(ValueError, match="Unknown joint levelling mode"):
+        level_joint(one, one.copy(), one.copy(), np.zeros((2, 2), dtype=np.float32), planes=2, mode="both")

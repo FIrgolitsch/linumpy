@@ -772,6 +772,152 @@ def shift_alines(vol: np.ndarray, offset: np.ndarray) -> np.ndarray:
     return out
 
 
+def slab_depth_levels(
+    vol: np.ndarray, tissue_threshold: float = 0.01, cell: int = 8, column_planes: int = 12
+) -> tuple[np.ndarray, np.ndarray]:
+    """Coarse log level of a slab against the depth below its surface.
+
+    Every A-line is read from its own surface plane (:func:`tissue_surface_plane`),
+    so that plane ``k`` of the result is ``k`` planes below the surface in
+    every cell, whether the cut face is flat or not. Meant for a slab whose
+    water above the surface is already at zero.
+
+    The level of a cell is the log of the mean over its tissue A-lines, the
+    A-lines that have tissue in their first ``column_planes`` planes. Voxels
+    at zero further down count in that mean: where a slab has run out of
+    signal most of them are at zero, and the mean of the few that are left
+    would hide it.
+
+    Returns
+    -------
+    tuple
+        ``(log_level, weight)``: the level ``(Z, Y // cell, X // cell)``, NaN
+        on the planes that less than nine in ten of the tissue A-lines of a
+        cell reach, and the fraction ``(Y // cell, X // cell)`` of each cell
+        that is tissue.
+    """
+    nz, ny, nx = vol.shape
+    cy, cx = ny // cell, nx // cell
+    if cy < 1 or cx < 1:
+        msg = f"Slab plane {ny}x{nx} is smaller than one {cell}-pixel cell"
+        raise ValueError(msg)
+    surface = tissue_surface_plane(vol, tissue_threshold)
+    moved = shift_alines(vol, surface) if surface.any() else np.asarray(vol, dtype=np.float32)
+    column = (moved[: max(1, int(column_planes))] > tissue_threshold).any(axis=0)[: cy * cell, : cx * cell]
+    n_column = column.reshape(cy, cell, cx, cell).sum(axis=(1, 3))
+    # Planes an A-line has below its surface.
+    reach = np.where(column, nz - surface[: cy * cell, : cx * cell], 0)
+    log_level = np.full((nz, cy, cx), np.nan, dtype=np.float32)
+    for k in range(nz):
+        total = (moved[k, : cy * cell, : cx * cell] * column).reshape(cy, cell, cx, cell).sum(axis=(1, 3))
+        n_reach = (reach > k).reshape(cy, cell, cx, cell).sum(axis=(1, 3))
+        mean = total / np.maximum(n_reach, 1)
+        ok = (n_column > 0) & (10 * n_reach >= 9 * n_column)
+        log_level[k] = np.where(ok, np.log(np.maximum(mean, 1e-4)), np.nan)
+    return log_level, (n_column / float(cell * cell)).astype(np.float32)
+
+
+def flatten_slab_depth(
+    vol: np.ndarray,
+    trend: np.ndarray,
+    lost_from: np.ndarray | None = None,
+    tissue_threshold: float = 0.01,
+    cell: int = 8,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Remove the depth trend of a slab with a gain that is smooth in XY.
+
+    ``trend`` and ``lost_from`` are those of this slab from
+    :func:`linumpy.intensity.slab_harmonize.slab_depth_trends`, against the
+    depth below the surface. Each voxel is multiplied by one factor, the one
+    of its depth below the surface of its A-line: nothing is filtered, tissue
+    does not move, and voxels at zero stay at zero.
+
+    Returns
+    -------
+    tuple
+        The slab, and for every A-line the number of planes at the end of the
+        slab on which its signal is lost, ``(Y, X)``, 0 where it never is.
+        The stack uses it at the joint with the slab below
+        (:func:`drop_lost_end`).
+    """
+    nz, ny, nx = vol.shape
+    out = np.array(vol, dtype=np.float32, copy=True)
+    lost_planes = np.zeros((ny, nx), dtype=np.float32)
+    n = min(nz, trend.shape[0])
+    if n < 1:
+        return out, lost_planes
+    surface = tissue_surface_plane(vol, tissue_threshold)
+    if trend[:n].any():
+        if surface.any():
+            gain = np.ones((nz, ny, nx), dtype=np.float32)
+            for k in range(n):
+                if trend[k].any():
+                    gain[k] = np.exp(-upsample_plane(trend[k], cell, (ny, nx)))
+            gain[n:] = gain[n - 1]
+            below = np.arange(nz, dtype=np.int32)[:, None, None] - surface[None]
+            out *= np.take_along_axis(gain, np.clip(below, 0, nz - 1), axis=0)
+        else:
+            for k in range(n):
+                if trend[k].any():
+                    out[k] *= np.exp(-upsample_plane(trend[k], cell, (ny, nx)))
+    if lost_from is not None:
+        cells = np.repeat(np.repeat(lost_from, cell, axis=0), cell, axis=1)[:ny, :nx]
+        first_lost = np.full((ny, nx), nz, dtype=np.int32)
+        first_lost[: cells.shape[0], : cells.shape[1]] = cells
+        lost_planes = np.clip(nz - (surface + first_lost), 0, nz).astype(np.float32)
+    return out, lost_planes
+
+
+def drop_lost_end(
+    block: np.ndarray,
+    first_plane: int,
+    lost_from_plane: np.ndarray,
+    incoming_surface_plane: np.ndarray,
+    max_gap: int,
+    tissue_threshold: float = 0.01,
+) -> np.ndarray:
+    """Voxels of the slab above that hold no signal and that the slab below replaces.
+
+    A slab can run out of signal before the next cut face: in strongly
+    scattering tissue it is gone after 150 um of a 200 um slice. That end is a
+    dark band above every joint, and cross-faded into the first planes of the
+    slab below it darkens those too. Where the slab below has tissue, it is
+    the better data for the planes it covers, and the few planes above its
+    surface are closed like any other gap at a joint (:func:`fill_joint_gaps`).
+
+    On an A-line the voxels of the slab above are dropped from the plane at
+    which its signal is lost, and at most ``max_gap`` planes above the surface
+    of the incoming slab, so that the run they leave is one that is closed.
+    A-lines without tissue in the incoming slab are left alone.
+
+    Parameters
+    ----------
+    block : np.ndarray
+        Planes ``(Z, Y, X)`` of the stack that end where the overlap ends.
+    first_plane : int
+        Stack plane of ``block[0]``.
+    lost_from_plane : np.ndarray
+        ``(Y, X)`` stack plane from which the slab above has lost its signal,
+        ``inf`` where it has not.
+    incoming_surface_plane : np.ndarray
+        ``(Y, X)`` stack plane of the first tissue voxel of the incoming slab,
+        ``inf`` where it has none.
+    max_gap : int
+        Planes above the incoming surface that may be dropped.
+    tissue_threshold : float
+        Intensity at or below this is background.
+
+    Returns
+    -------
+    np.ndarray
+        Boolean mask of ``block``: the voxels to drop.
+    """
+    plane = first_plane + np.arange(block.shape[0], dtype=np.float32)[:, None, None]
+    drop = (plane >= lost_from_plane[None]) & (plane >= incoming_surface_plane[None] - max(0, int(max_gap)))
+    drop &= np.isfinite(incoming_surface_plane)[None]
+    return drop & (np.asarray(block) > tissue_threshold)
+
+
 def apply_2d_transform(
     image_2d: np.ndarray,
     transform: Any,
@@ -1380,19 +1526,30 @@ def level_joint(
     field: np.ndarray,
     planes: int,
     cell: int = 4,
+    mode: str = "half",
+    incoming_planes: int | None = None,
 ) -> None:
     """Bring the two slabs at a joint to a common brightness, in place.
 
-    Each slab takes half of the difference ``field`` measured in the overlap
+    ``field`` is the difference measured in the overlap
     (:func:`joint_level_field`). The gain is full at the joint and falls to
-    one over ``planes`` planes into each slab, so the middle of every slab
-    keeps its level and no gain is carried from one joint to the next.
+    one into each slab, so the middle of every slab keeps its level and no
+    gain is carried from one joint to the next.
+
+    ``mode`` says which slab takes the difference:
+
+    - ``"half"``: each slab takes half. For slabs that still have their depth
+      trend, where neither is known to be at its level at the joint.
+    - ``"above"``: the slab above takes all of it. For slabs whose depth trend
+      was removed (:func:`flatten_slab_depth`): the first planes of the
+      incoming slab are then at their level, and what the overlap shows is
+      what the deep end of the slab above still lacks.
 
     Parameters
     ----------
     above : np.ndarray
         The planes of the stack just above the overlap, last plane nearest to
-        it. At most ``planes`` of them are used.
+        it. The gain of the slab above falls to one over ``planes`` of them.
     overlap : np.ndarray
         The planes of the stack in the overlap (the slab above, deep).
     incoming : np.ndarray
@@ -1400,20 +1557,30 @@ def level_joint(
     field : np.ndarray
         Coarse log difference, incoming over existing.
     planes : int
-        Planes over which the gain falls to one on each side.
+        Planes over which the gain of the slab above falls to one.
     cell : int
         Edge of the XY cells of ``field`` in pixels.
+    mode : str
+        ``"half"`` or ``"above"``.
+    incoming_planes : int, optional
+        Planes over which the gain of the incoming slab falls to one. Default: ``planes``.
     """
+    if mode not in ("half", "above"):
+        msg = f"Unknown joint levelling mode {mode!r}"
+        raise ValueError(msg)
     planes = max(1, int(planes))
-    half = 0.5 * upsample_plane(field, cell, (incoming.shape[1], incoming.shape[2]))
-    # The slab above is raised by half the difference, in full where it overlaps.
-    overlap *= np.exp(half)[None]
+    fade = planes if incoming_planes is None else max(1, int(incoming_planes))
+    full = upsample_plane(field, cell, (incoming.shape[1], incoming.shape[2]))
+    up, down = (0.5 * full, -0.5 * full) if mode == "half" else (full, None)
+    # The slab above: in full where it overlaps, falling to one above the joint.
+    overlap *= np.exp(up)[None]
     n = min(planes, above.shape[0])
     for i in range(n):
-        above[above.shape[0] - 1 - i] *= np.exp(half * (1.0 - (i + 1) / (planes + 1)))
-    # The incoming slab is lowered by the other half, in full at its top.
-    for k in range(min(planes, incoming.shape[0])):
-        incoming[k] *= np.exp(-half * (1.0 - k / planes))
+        above[above.shape[0] - 1 - i] *= np.exp(up * (1.0 - (i + 1) / (planes + 1)))
+    # The incoming slab: in full at its top.
+    if down is not None:
+        for k in range(min(fade, incoming.shape[0])):
+            incoming[k] *= np.exp(down * (1.0 - k / fade))
 
 
 def paste_tissue(
@@ -1441,6 +1608,7 @@ def fill_joint_gaps(
     joint: int,
     max_gap: int,
     tissue_threshold: float = 0.01,
+    also: np.ndarray | None = None,
 ) -> tuple[np.ndarray, int]:
     """Close the short empty runs that a slab joint leaves along Z.
 
@@ -1465,6 +1633,11 @@ def fill_joint_gaps(
         Longest run, in planes, that is filled.
     tissue_threshold : float
         Intensity at or below this is background.
+    also : np.ndarray, optional
+        Boolean mask of *block*: voxels of such a run that are filled wherever
+        the run lies, not only at the joint. They are the voxels taken out of
+        the slab above because it had lost its signal (:func:`drop_lost_end`),
+        which end at the surface of the incoming slab, not at its first plane.
 
     Returns
     -------
@@ -1481,9 +1654,12 @@ def fill_joint_gaps(
     index = np.arange(nz, dtype=np.int32)[:, None, None]
     above = np.maximum.accumulate(np.where(valid, index, -1), axis=0)
     below = np.minimum.accumulate(np.where(valid, index, nz)[::-1], axis=0)[::-1]
-    gap = ~valid & (above >= 0) & (below < nz) & (below - above - 1 <= max_gap)
+    run = below - above - 1
+    closed = ~valid & (above >= 0) & (below < nz)
     # Only the runs that contain the last plane before the joint or the first after it.
-    gap &= (above < joint) & (below > joint - 1)
+    gap = closed & (run <= max_gap) & (above < joint) & (below > joint - 1)
+    if also is not None:
+        gap |= closed & (run <= max_gap) & np.asarray(also, dtype=bool)
     n_filled = int(gap.sum())
     if n_filled == 0:
         return out, 0

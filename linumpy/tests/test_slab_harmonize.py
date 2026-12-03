@@ -9,8 +9,10 @@ from linumpy.intensity.slab_harmonize import (
     harmonize_slab_intensity,
     local_depth_field,
     plane_log_gains,
+    slab_depth_trends,
     slab_log_gains,
     slab_period,
+    slab_reference_gains,
 )
 
 PERIOD = 10
@@ -261,3 +263,145 @@ def test_nanmedian_axis0_matches_numpy(n_values):
     median = _nanmedian_axis0(values, count)
     assert median.dtype == np.float32
     assert np.array_equal(median, expected, equal_nan=True)
+
+
+def _slab_levels_by_depth(n_slabs=6, planes=40, cells=(4, 4), decay=0.03, level=0.3):
+    """Log level of every slab against depth: one level, one decay, in every cell."""
+    depth = np.arange(planes, dtype=np.float32)[:, None, None]
+    one = (np.log(level) - decay * depth) * np.ones((1, *cells), dtype=np.float32)
+    return [one.copy() for _ in range(n_slabs)], [np.ones(cells, dtype=np.float32) for _ in range(n_slabs)]
+
+
+def test_slab_depth_trends_recover_a_decay_that_the_slabs_share():
+    levels, weights = _slab_levels_by_depth(decay=0.03)
+    trends, lost_from, _ = slab_depth_trends(levels, weights, half_window=2, reference=(4, 12))
+    for trend, lost in zip(trends, lost_from, strict=True):
+        # Zero on the reference planes, and the decay of the slab below them.
+        assert abs(float(trend[4:12].mean())) < 0.01
+        np.testing.assert_allclose(trend[30] - trend[10], -0.03 * 20, atol=0.01)
+        # A factor of 2.3 at the last plane: nowhere lost.
+        assert np.all(lost == 40)
+
+
+def test_slab_depth_trends_mark_where_more_than_the_largest_gain_is_needed():
+    levels, weights = _slab_levels_by_depth(decay=0.15)
+    trends, lost_from, _ = slab_depth_trends(levels, weights, half_window=2, reference=(4, 12), max_gain=4.0)
+    # log(4) / 0.15 is 9.2 planes below the level of the reference planes, which lies near plane 7.
+    assert np.all((lost_from[0] >= 15) & (lost_from[0] <= 18))
+    assert float(trends[0].min()) == pytest.approx(-np.log(4.0), abs=1e-5)
+    # The first planes are never lost, however bright they are against the reference.
+    assert np.all(lost_from[0] >= 4)
+
+
+def test_slab_depth_trends_leave_a_structure_that_is_in_one_slab_only():
+    levels, weights = _slab_levels_by_depth(decay=0.03)
+    levels[2][15:19] += 0.7
+    trends, _, _ = slab_depth_trends(levels, weights, half_window=2, reference=(4, 12))
+    # The bright layer is anatomy of slab 2: its trend is that of the other slabs.
+    np.testing.assert_allclose(trends[2][15:19], trends[0][15:19], atol=0.01)
+
+
+def test_slab_depth_trends_need_tissue_in_enough_slabs():
+    levels, weights = _slab_levels_by_depth(n_slabs=3)
+    trends, lost_from, _ = slab_depth_trends(levels, weights, half_window=2, min_slabs=4)
+    assert all(not trend.any() for trend in trends)
+    assert all(np.all(lost == 40) for lost in lost_from)
+    levels, weights = _slab_levels_by_depth(n_slabs=6)
+    for weight in weights:
+        weight[0, 0] = 0.5
+    trends, _, _ = slab_depth_trends(levels, weights, half_window=2, sigma_cells=0.0)
+    # A cell that is half empty in every slab has no profile of its own.
+    assert not trends[0][:, 0, 0].any()
+    assert trends[0][30, 2, 2] < -0.4
+
+
+def test_slab_reference_gains_recover_per_slab_factors():
+    factors = np.array([1.0, 1.5, 0.7, 1.0, 1.8, 1.1, 0.6, 1.0])
+    levels, weights = _slab_levels_by_depth(n_slabs=len(factors), cells=(8, 8))
+    for level, factor in zip(levels, factors, strict=True):
+        level += np.log(factor)
+    gains, steps = slab_reference_gains(levels, weights, reference=(4, 12))
+    np.testing.assert_allclose(steps, np.diff(np.log(factors)), atol=1e-4)
+    recovered = np.exp(gains - gains.mean())
+    expected = factors / np.exp(np.log(factors).mean())
+    # The loose pull towards the common level shrinks the estimate a little.
+    np.testing.assert_allclose(recovered, expected, rtol=0.12)
+
+
+def test_slab_reference_gains_measure_no_step_across_a_missing_slice():
+    levels, weights = _slab_levels_by_depth(n_slabs=6, cells=(8, 8))
+    for level in levels[3:]:
+        level += 0.5
+    joined = [True, True, False, True, True]
+    gains, steps = slab_reference_gains(levels, weights, joined=joined)
+    assert np.isnan(steps[2])
+    np.testing.assert_allclose(np.delete(steps, 2), 0.0, atol=1e-5)
+    # Inside each half the slabs keep one gain.
+    np.testing.assert_allclose(np.diff(gains[:3]), 0.0, atol=1e-6)
+    np.testing.assert_allclose(np.diff(gains[3:]), 0.0, atol=1e-6)
+
+
+def test_slab_reference_gains_use_the_reference_planes_only():
+    levels, weights = _slab_levels_by_depth(n_slabs=6, cells=(8, 8))
+    # Slab 2 loses its signal below the reference planes: its gain does not change.
+    levels[2][20:] -= 2.0
+    gains, steps = slab_reference_gains(levels, weights, reference=(4, 12))
+    np.testing.assert_allclose(steps, 0.0, atol=1e-5)
+    np.testing.assert_allclose(gains, 0.0, atol=1e-5)
+
+
+def test_slab_reference_gains_follow_the_steps_where_the_slab_levels_drift():
+    # Towards the end of the brain every slab is a little dimmer on the tissue it shares with
+    # the one before, and its own tissue is much dimmer than the brain as a whole.
+    levels, weights = _slab_levels_by_depth(n_slabs=10, cells=(8, 8))
+    for s in range(6, 10):
+        levels[s] += -0.1 * (s - 5)
+    gains, steps = slab_reference_gains(levels, weights)
+    np.testing.assert_allclose(steps[5:], -0.1, atol=1e-5)
+    # After the gains no joint is left with a step of more than a percent.
+    assert np.abs(np.diff(gains) - steps).max() < 0.01
+
+
+def test_slab_reference_gains_ignore_the_cells_where_the_tissue_of_a_slab_ends():
+    # The last slab is 1.5 times brighter where its tissue continues. Under 45 % of the cells it
+    # shares with the slab above its tissue has ended: far dimmer there, by another amount in every cell.
+    rng = np.random.default_rng(3)
+    levels, weights = _slab_levels_by_depth(n_slabs=6, cells=(40, 40))
+    for level in levels:
+        level += rng.normal(0.0, 0.03, size=(1, 40, 40)).astype(np.float32)
+    levels[5] += np.log(1.5)
+    ended = rng.random((40, 40)) < 0.45
+    levels[5][:, ended] -= rng.uniform(0.6, 2.5, size=int(ended.sum())).astype(np.float32)
+    _, steps = slab_reference_gains(levels, weights)
+    np.testing.assert_allclose(steps[:4], 0.0, atol=0.01)
+    assert abs(steps[4] - np.log(1.5)) < 0.02
+
+
+def test_slab_depth_trends_bring_a_slab_that_falls_off_faster_to_its_own_curve():
+    levels, weights = _slab_levels_by_depth(n_slabs=7, cells=(20, 20), decay=0.03)
+    # Slab 3 loses a quarter of its signal between planes 12 and 20, in all of its tissue.
+    dip = np.clip((np.arange(40, dtype=np.float32) - 12.0) / 8.0, 0.0, 1.0) * np.log(0.75)
+    levels[3] += dip[:, None, None]
+    trends, _, own = slab_depth_trends(levels, weights, half_window=2, reference=(4, 12))
+    for s in (0, 1, 2, 4, 5, 6):
+        assert not own[s].any()
+    np.testing.assert_allclose(own[3][20:], np.log(0.75), atol=0.02)
+    np.testing.assert_allclose(own[3][4:12].mean(), 0.0, atol=1e-5)
+    # With its trend removed the slab is as flat as its neighbours.
+    flat = levels[3] - trends[3]
+    np.testing.assert_allclose(flat[30] - flat[8], (levels[2] - trends[2])[30] - (levels[2] - trends[2])[8], atol=0.02)
+
+
+def test_slab_depth_trends_leave_a_slab_within_a_few_percent_on_the_shared_trend():
+    levels, weights = _slab_levels_by_depth(n_slabs=7, cells=(20, 20), decay=0.03)
+    levels[3][20:] += np.log(0.96)
+    trends, _, own = slab_depth_trends(levels, weights, half_window=2, reference=(4, 12))
+    assert not own[3].any()
+    np.testing.assert_allclose(trends[3], trends[2], atol=1e-5)
+
+
+def test_slab_depth_trends_take_no_own_curve_from_too_few_cells():
+    levels, weights = _slab_levels_by_depth(n_slabs=7, cells=(8, 8), decay=0.03)
+    levels[3][20:] += np.log(0.6)
+    _, _, own = slab_depth_trends(levels, weights, half_window=2, reference=(4, 12), min_cells=200)
+    assert not own[3].any()

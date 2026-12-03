@@ -19,6 +19,8 @@ period: the smoothed log intensity minus its running mean over one period.
 
 :func:`local_depth_field` is the depth band at the scale of one cell. It is
 applied by the stacking step, before the two corrections above.
+:func:`slab_depth_trends` is the same band measured on the slabs before they
+are joined, where every voxel has one known depth below its surface.
 """
 
 import logging
@@ -70,6 +72,28 @@ def _weighted_median(values: np.ndarray, weights: np.ndarray) -> float:
     order = np.argsort(values)
     cumulative = np.cumsum(weights[order])
     return float(values[order][np.searchsorted(cumulative, 0.5 * cumulative[-1])])
+
+
+def _dense_median(values: np.ndarray, reach: float = 3.0) -> float:
+    """Median of the values that lie around the densest half of them.
+
+    The shortest interval that holds half of the values marks where most of
+    them lie. The median is taken over the values within ``reach`` half-widths
+    of its centre, about two standard deviations of a normal sample. For one
+    group of values it is their median. When up to half of them belong to
+    something else, spread wide on one side, they do not move it.
+    """
+    ordered = np.sort(np.asarray(values, dtype=np.float64).ravel())
+    n = ordered.size
+    if n < 4:
+        return float(np.median(ordered))
+    half = n // 2 + 1
+    widths = ordered[half - 1 :] - ordered[: n - half + 1]
+    first = int(np.argmin(widths))
+    centre = 0.5 * (ordered[first] + ordered[first + half - 1])
+    half_width = max(0.5 * float(widths[first]), 1e-6)
+    near = ordered[np.abs(ordered - centre) <= reach * half_width]
+    return float(np.median(near))
 
 
 def slab_period(bounds: list[tuple[int, int]]) -> int:
@@ -147,6 +171,22 @@ def slab_log_gains(
         if int(ok.sum()) >= min_cells:
             steps[s] = _weighted_median((levels[s + 1] - levels[s])[ok], np.minimum(cover[s], cover[s + 1])[ok])
 
+    gains = solve_slab_gains(anchors, steps, step_sigma=step_sigma, anchor_sigma=anchor_sigma)
+    return gains, {"steps": steps, "anchors": anchors, "period": period}
+
+
+def solve_slab_gains(
+    anchors: np.ndarray, steps: np.ndarray, step_sigma: float = 0.03, anchor_sigma: float = 0.15
+) -> np.ndarray:
+    """Log gain of every slab from its own level and the steps to its neighbours.
+
+    ``anchors[s]`` is the level of slab ``s`` and ``steps[s]`` the level of
+    slab ``s + 1`` minus that of slab ``s`` on the tissue they share, NaN where
+    not measured. A step is measured on the same tissue and is trusted to
+    ``step_sigma``; the level of a slab also holds its anatomy and is trusted
+    to ``anchor_sigma``. The gains are the least-squares solution of the two.
+    """
+    n_slabs = len(anchors)
     gains = np.zeros(n_slabs, dtype=np.float64)
     if n_slabs and np.isfinite(anchors).any():
         reference = float(np.nanmedian(anchors))
@@ -170,7 +210,86 @@ def slab_log_gains(
                 rhs[s] -= w_step * steps[s]
                 rhs[s + 1] += w_step * steps[s]
         gains = np.linalg.solve(system, rhs)
-    return gains, {"steps": steps, "anchors": anchors, "period": period}
+    return gains
+
+
+def slab_reference_gains(
+    levels: list[np.ndarray],
+    weights: list[np.ndarray],
+    reference: tuple[int, int] = (4, 12),
+    joined: list[bool] | None = None,
+    min_weight: float = 0.9,
+    min_cells: int = 30,
+    step_sigma: float = 0.03,
+    anchor_sigma: float = 0.5,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Log gain of every slab, measured on the slabs before they are joined.
+
+    The level of a slab is taken on its ``reference`` planes, the shallow
+    planes below the dim first ones, where every slab shows its tissue best.
+    Two neighbouring slabs show almost the same anatomy there, one slice
+    apart, so the difference of their levels on most of the cells they share
+    is the step of their gains (the median around the densest half of the
+    differences: where a brain ends, the tissue of one slab stops under part
+    of those cells). The steps and the slab levels are solved as in
+    :func:`slab_log_gains`.
+
+    Removed before the slabs are joined, the gains do not enter the joint: a
+    slab that is brighter as a whole is otherwise blended into its neighbour
+    as if the difference were local.
+
+    The steps decide here. The level of a slab is only a loose anchor
+    (``anchor_sigma``): towards the ends of a brain the slabs hold other
+    tissue and less of it, and a level pulled to that of the whole brain
+    leaves a step at every joint on the way.
+
+    Parameters
+    ----------
+    levels, weights
+        Per slab, from :func:`linumpy.mosaic.stacking.slab_depth_levels`.
+    reference
+        Planes ``[lo, hi)`` below the surface on which the level is taken.
+    joined
+        ``joined[s]`` is False when slab ``s + 1`` is not the next slice after
+        slab ``s`` (a missing slice): no step is measured there.
+    min_weight
+        A cell counts when at least this fraction of it is tissue.
+    min_cells
+        A slab or a joint is measured only on at least this many cells.
+    step_sigma, anchor_sigma
+        See :func:`solve_slab_gains`.
+
+    Returns
+    -------
+    tuple
+        ``(gains, steps)``. Subtract ``gains[s]`` from the log intensity of slab ``s``.
+    """
+    lo, hi = reference
+    n_slabs = len(levels)
+    maps: list[np.ndarray] = []
+    for level, weight in zip(levels, weights, strict=True):
+        part = level[lo:hi]
+        finite = np.isfinite(part)
+        count = finite.sum(axis=0)
+        mean = np.where(finite, np.exp(np.where(finite, part, 0.0)), 0.0).sum(axis=0) / np.maximum(count, 1)
+        ok = (weight > min_weight) & (count * 2 >= max(1, part.shape[0])) & (mean > 0)
+        maps.append(np.where(ok, np.log(np.maximum(mean, _MIN_VALUE)), np.nan))
+    anchors = np.full(n_slabs, np.nan)
+    for s in range(n_slabs):
+        ok = np.isfinite(maps[s])
+        if int(ok.sum()) >= min_cells:
+            anchors[s] = float(np.median(maps[s][ok]))
+    steps = np.full(max(0, n_slabs - 1), np.nan)
+    for s in range(n_slabs - 1):
+        if joined is not None and not joined[s]:
+            continue
+        ok = np.isfinite(maps[s]) & np.isfinite(maps[s + 1])
+        if int(ok.sum()) >= min_cells:
+            # Where a brain ends, the tissue of one slab stops under part of the
+            # cells it shares with the next: those cells differ by far more
+            # than a gain and must not move the step.
+            steps[s] = _dense_median((maps[s + 1] - maps[s])[ok])
+    return solve_slab_gains(anchors, steps, step_sigma=step_sigma, anchor_sigma=anchor_sigma), steps
 
 
 def plane_log_gains(gains: np.ndarray, bounds: list[tuple[int, int]], n_planes: int, blend_planes: int = 0) -> np.ndarray:
@@ -313,6 +432,169 @@ def local_depth_field(
         # A slab that reaches deeper than one period (before a missing slice) keeps its last value.
         field[start + n : end] = profile[n - 1]
     return np.clip(field, -clamp, clamp)
+
+
+def slab_depth_trends(
+    levels: list[np.ndarray],
+    weights: list[np.ndarray],
+    half_window: int = 3,
+    reference: tuple[int, int] = (4, 12),
+    min_slabs: int = 4,
+    min_weight: float = 0.9,
+    sigma_cells: float = 1.0,
+    max_gain: float = 4.0,
+    own_curve_from: float = 0.08,
+    min_cells: int = 200,
+) -> tuple[list[np.ndarray], list[np.ndarray], list[np.ndarray]]:
+    """Depth trend of the log intensity of every slab, measured on the slabs before they are joined.
+
+    :func:`local_depth_field` measures the same trend on the stacked volume,
+    against the plane at which each slab starts, and only in the cells that
+    are full of tissue on every plane of a slab. A joint is not a plane there:
+    every A-line is handed over where the incoming slab comes out of its
+    surface, so around a joint a cell holds voxels of two slabs at two depths.
+    And where the signal of a slab runs out before the next cut face, which is
+    where the band is darkest, its cells are not full and get no correction.
+
+    Measured on the slabs, every voxel has one known depth below its surface,
+    the empty voxels count in the level of a cell, and the whole depth of a
+    slab is covered.
+
+    In each cell, the profile of a slab is its log level minus its level over
+    the ``reference`` planes, the shallow planes below the dim first ones,
+    where the signal is best. The trend is the median of that over the slab
+    and its neighbours along the stack: anatomy differs from slab to slab and
+    drops out, the depth trend is common to them and stays. Removing it brings
+    every depth of a cell to its level in the reference planes.
+
+    A few slabs do not follow their neighbours: their signal falls off faster
+    below the surface in all of their tissue (a focus set too shallow), and
+    in the stack they stay a darker slab. The own curve of a slab is the
+    median over its cells of its profile minus the trend, against depth. For
+    a slab that follows its neighbours it stays within a few percent, and the
+    slab is left on the shared trend. A slab whose own curve departs by more
+    than ``own_curve_from`` is brought to its own curve as well.
+
+    A trend can be removed up to ``max_gain``. Below the depth at which more
+    than that would be needed the signal of the slab counts as lost.
+
+    Parameters
+    ----------
+    levels
+        For every slab in stacking order, the coarse log level
+        ``(Z, Y // cell, X // cell)`` against the depth below the surface, NaN
+        where a plane does not exist. The number of planes may differ.
+    weights
+        For every slab, the fraction ``(Y // cell, X // cell)`` of each cell
+        that is tissue.
+    half_window
+        Slabs on each side that enter the median.
+    reference
+        Plane range that defines the level of a slab in a cell.
+    min_slabs
+        A plane of a cell gets a trend only where at least this many slabs of
+        the window have the cell filled with tissue.
+    min_weight
+        A cell counts in a slab when more than this fraction of it is tissue.
+    sigma_cells
+        XY smoothing of the trend, in cells.
+    max_gain
+        Largest gain, up or down, that removes a trend.
+    own_curve_from
+        A slab is brought to its own depth curve when that curve departs from
+        the shared trend by more than this (log units) at some plane from the
+        reference planes on.
+    min_cells
+        A plane of the own curve is measured on at least this many cells.
+
+    Returns
+    -------
+    tuple
+        ``(trends, lost_from, own)``, one entry per slab. Subtract
+        ``trends[s]`` (of the shape of ``levels[s]``) from the log intensity
+        of slab ``s``. ``lost_from[s]`` is, per cell, the first plane below
+        the surface from which the signal is lost; the number of planes where
+        it never is. ``own[s]`` is the own curve per plane that ``trends[s]``
+        holds, all zero for a slab left on the shared trend.
+    """
+    n_slabs = len(levels)
+    if n_slabs == 0:
+        return [], [], []
+    cells = levels[0].shape[1:]
+    depth = max(level.shape[0] for level in levels)
+    clamp = float(np.log(max_gain))
+    lo = max(0, int(reference[0]))
+    hi = max(lo + 1, int(reference[1]))
+    profiles = np.full((n_slabs, depth, *cells), np.nan, dtype=np.float32)
+    for s, (level, weight) in enumerate(zip(levels, weights, strict=True)):
+        nz = level.shape[0]
+        ref = np.exp(level[lo : min(hi, nz)])
+        known = np.isfinite(ref).sum(axis=0)
+        mean = np.where(np.isfinite(ref), ref, 0.0).sum(axis=0) / np.maximum(known, 1)
+        usable = (weight > min_weight) & (2 * known >= ref.shape[0]) & (mean > _MIN_VALUE)
+        profiles[s, :nz] = np.where(usable[None], level - np.log(np.maximum(mean, _MIN_VALUE)), np.nan)
+
+    trends = [np.zeros(level.shape, dtype=np.float32) for level in levels]
+    lost_from = [np.full(cells, level.shape[0], dtype=np.int32) for level in levels]
+    own = [np.zeros(level.shape[0], dtype=np.float32) for level in levels]
+    if n_slabs < min_slabs:
+        return trends, lost_from, own
+    width = min(n_slabs, 2 * half_window + 1)
+    sigma = (0.0, float(sigma_cells), float(sigma_cells))
+    plane = np.arange(depth, dtype=np.int32)[:, None, None]
+    for s, level in enumerate(levels):
+        nz = level.shape[0]
+        # At the ends of the stack the window keeps its width and becomes one-sided.
+        first = min(max(0, s - half_window), n_slabs - width)
+        window = profiles[first : first + width]
+        count = np.isfinite(window).sum(axis=0)
+        known = count >= min_slabs
+        median = _nanmedian_axis0(window, count)
+        cover = ndi.gaussian_filter(known.astype(np.float32), sigma)
+        smooth = ndi.gaussian_filter(np.where(known, median, 0.0).astype(np.float32), sigma) / np.maximum(cover, 1e-3)
+        have = cover > 0.3
+        profile = np.where(have, smooth, 0.0)
+        # A plane without a trend of its own takes the one of the nearest plane
+        # above that has one, and the first planes the one of the first plane below.
+        last = np.maximum.accumulate(np.where(have, plane, -1), axis=0)
+        nearest = np.minimum.accumulate(np.where(have, plane, depth)[::-1], axis=0)[::-1]
+        source = np.where(last >= 0, last, np.minimum(nearest, depth - 1))
+        carried = np.take_along_axis(profile, source, axis=0)
+        carried = np.where(have.any(axis=0)[None], carried, 0.0)[:nz]
+        curve = _own_depth_curve(np.where(have.any(axis=0)[None], profiles[s, :nz] - carried, np.nan), (lo, hi), min_cells)
+        if float(np.abs(curve[lo:]).max(initial=0.0)) > own_curve_from:
+            own[s] = curve
+            carried = carried + curve[:, None, None]
+        trends[s] = np.clip(carried, -clamp, clamp).astype(np.float32)
+        lost = (carried < -clamp) & (plane[:nz] >= lo)
+        lost_from[s] = np.where(lost.any(axis=0), np.argmax(lost, axis=0), nz).astype(np.int32)
+    return trends, lost_from, own
+
+
+def _own_depth_curve(residual: np.ndarray, reference: tuple[int, int], min_cells: int) -> np.ndarray:
+    """Median over the cells of what a slab keeps of its depth profile after the shared trend, per plane.
+
+    Planes measured on fewer than ``min_cells`` cells take the value of the
+    nearest measured plane. The curve is smoothed over three planes and is
+    zero on average over the ``reference`` planes, so that it leaves the level
+    of the slab where it is.
+    """
+    nz = residual.shape[0]
+    flat = residual.reshape(nz, -1)
+    count = np.isfinite(flat).sum(axis=1)
+    measured = count >= max(1, min_cells)
+    curve = np.zeros(nz, dtype=np.float64)
+    if not measured.any():
+        return curve.astype(np.float32)
+    for z in np.flatnonzero(measured):
+        row = flat[z]
+        curve[z] = float(np.median(row[np.isfinite(row)]))
+    planes = np.arange(nz)
+    curve = np.interp(planes, planes[measured], curve[measured])
+    curve = ndi.median_filter(curve, size=3, mode="nearest")
+    lo, hi = reference
+    curve -= float(curve[lo : min(hi, nz)].mean()) if lo < nz else 0.0
+    return curve.astype(np.float32)
 
 
 def upsample_plane(field: np.ndarray, block: int, shape: tuple[int, int]) -> np.ndarray:

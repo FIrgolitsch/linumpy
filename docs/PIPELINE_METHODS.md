@@ -635,6 +635,57 @@ over the slab, brought to the pixel grid by bilinear interpolation and removed
 as a gain, so the level of a slab does not change, the image inside a plane
 keeps its detail, and nothing is filtered along the slicing axis.
 
+`stack_slab_depth_trend` (off by default) measures the same trend on the slabs
+before they are joined, and replaces `stack_local_depth_gain` when it is on.
+On the stacked volume a joint is not a plane: every A-line is handed over where
+the incoming slab comes out of its surface, so around a joint a cell holds
+voxels of two slabs at two depths, and where the signal of a slab runs out
+before the next cut face, which is where the band is darkest, a cell is not
+full of tissue and gets no correction. On a slab every voxel has one depth
+below the surface of its A-line. Each slab is read once more and reduced to the
+mean intensity of 8 x 8 pixel cells against that depth, empty voxels included.
+In each cell the profile of a slab is its log level minus its level over the
+reference planes (plane 4 to half the slicing interval plus 2, the shallow
+planes below the dim first ones), and the trend is the median of that over the
+slab and `stack_local_depth_gain_slabs` slabs on each side. It is removed as a
+gain per voxel, so every depth of a slab is brought to its level in the
+reference planes. A few slabs do not follow their neighbours: their signal
+falls off faster below the surface in all of their tissue, and they stay a
+darker slab (sub-18 z11, z21, z23). The own curve of a slab is the median over
+its cells of its profile minus the trend, per plane; a slab whose own curve
+departs from the trend by more than 8 % is brought to its own curve as well.
+Three things follow from the same measurement:
+
+- **Lost end of a slab.** A trend is removed up to a gain of
+  `stack_slab_depth_trend_max_gain` (4). Below the depth at which more would be
+  needed the signal of the slab counts as lost. At a joint those voxels are
+  dropped where the incoming slab has tissue, at most
+  `stack_fill_joint_gap_planes` above its surface, and the run that opens is
+  closed like any other joint gap. A dropped voxel that nothing replaces gets
+  its value back.
+- **Slab gains.** Two neighbouring slabs show almost the same anatomy in their
+  reference planes, one slice apart. The difference of their levels on most of
+  the cells they share (the median around the densest half of the differences:
+  where a brain ends the tissue of one slab stops under part of those cells) is
+  the step of their gains. The steps are chained into one gain per slab, with
+  the level of each slab as a loose anchor (0.5 in log units), and removed with
+  the trend. No step is measured across a missing slice. Removed before the
+  joint, a slab that is brighter as a whole no longer enters the joint as a
+  local difference. `bias_slab_gain` measures slab gains again on the stacked
+  volume; with this option on it has nothing left to remove and adds steps of
+  its own at joints that were level, so set `bias_slab_gain=false`.
+- **Joint levelling.** With the slabs flattened and on one scale, what
+  `stack_joint_level_planes` measures in the overlap is the error of the deep
+  end of the slab above. That slab takes the whole difference, ramped in from
+  its reference planes to the joint; the incoming slab is left as it is.
+
+The first slab is water-masked like the others when the option is on. Two
+side effects: tissue that attenuates fast takes the level of its shallow
+planes at every depth, so dense tissue comes out brighter than with the
+after-stack correction, and the closed runs are interpolated, not measured.
+Where a cut was thicker than the slab has signal (a joint of 25 planes or more
+in dense tissue) there is no data to close the band with, and it stays.
+
 `stack_notch_seams` is the earlier correction for the same band: a Fourier
 notch at the slab period and its harmonics in every voxel column. It removes
 the mean band of a column, and with it the anatomy at that period, which

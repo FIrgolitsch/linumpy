@@ -1547,7 +1547,10 @@ process stack {
     // Both values of each switch are passed, so the default of the script
     // cannot decide. An empty flag for false once left the notch on.
     def notch_flag = params.stack_notch_seams ? " --notch_slice_seams" : " --no-notch_slice_seams"
-    def depth_gain_flag = params.stack_local_depth_gain
+    // The depth trend of the slabs before the joints replaces the one after the stack.
+    def depth_gain_flag = params.stack_slab_depth_trend
+        ? " --no-local_depth_gain --local_depth_gain_slabs ${params.stack_local_depth_gain_slabs} --slab_depth_trend --slab_depth_trend_max_gain ${params.stack_slab_depth_trend_max_gain}"
+        : params.stack_local_depth_gain
         ? " --local_depth_gain --local_depth_gain_slabs ${params.stack_local_depth_gain_slabs}"
         : " --no-local_depth_gain"
     // Emitted only when set, so subjects that leave it at 0 keep their cached stack.
