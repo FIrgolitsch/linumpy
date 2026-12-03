@@ -741,6 +741,37 @@ def zero_above_surface(
     return out, count
 
 
+def tissue_surface_plane(vol: np.ndarray, tissue_threshold: float = 0.01, smooth: int = 5) -> np.ndarray:
+    """First tissue plane of every A-line of a slab, 0 where the A-line has no tissue.
+
+    Meant for a slab whose water above the surface is already at zero
+    (:func:`zero_above_surface`). A median over ``smooth`` pixels in XY keeps
+    single speckles from deciding the surface.
+    """
+    from scipy.ndimage import median_filter
+
+    tissue = np.asarray(vol) > tissue_threshold
+    surface = np.where(tissue.any(axis=0), np.argmax(tissue, axis=0), 0).astype(np.int32)
+    if smooth > 1:
+        surface = median_filter(surface, size=smooth, mode="nearest")
+    return surface.astype(np.int32)
+
+
+def shift_alines(vol: np.ndarray, offset: np.ndarray) -> np.ndarray:
+    """Move every A-line of a ZYX block along Z: ``out[k, y, x] = vol[k + offset[y, x], y, x]``.
+
+    Planes that do not exist in ``vol`` are zero. With the surface plane of a
+    slab as ``offset`` every A-line starts at its own surface, and with the
+    negative of it the A-lines go back where they were.
+    """
+    nz = vol.shape[0]
+    index = np.arange(nz, dtype=np.int32)[:, None, None] + np.asarray(offset, dtype=np.int32)[None]
+    inside = (index >= 0) & (index < nz)
+    out = np.take_along_axis(np.asarray(vol, dtype=np.float32), np.clip(index, 0, nz - 1), axis=0)
+    out[~inside] = 0.0
+    return out
+
+
 def apply_2d_transform(
     image_2d: np.ndarray,
     transform: Any,

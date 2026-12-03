@@ -1292,3 +1292,68 @@ def test_z_step_match_needs_a_score_and_one_of_two_margins():
     nan = float("nan")
     assert not z_step_match_is_clear(scores, [0.02, 0.02, 0.02, 0.02], [nan, nan, nan, nan])
     assert not z_step_match_is_clear([], [], [])
+
+
+# ---------------------------------------------------------------------------
+# joint at the tissue surface of each A-line (slabs kept from the window top)
+# ---------------------------------------------------------------------------
+
+
+def _slab_with_tilted_surface(nz=30, ny=20, nx=40, level=0.4):
+    surface = np.round(np.linspace(0, 12, nx)).astype(np.int32)
+    slab = np.full((nz, ny, nx), level, dtype=np.float32)
+    slab[np.broadcast_to(np.arange(nz)[:, None, None] < surface[None, None, :], slab.shape)] = 0.0
+    return slab, np.broadcast_to(surface[None, :], (ny, nx)).copy()
+
+
+def test_tissue_surface_plane_is_the_first_tissue_plane_of_each_aline():
+    from linumpy.mosaic.stacking import tissue_surface_plane
+
+    slab, surface = _slab_with_tilted_surface()
+    slab[:, :, 0] = 0.0  # an A-line without tissue
+    found = tissue_surface_plane(slab, tissue_threshold=0.01, smooth=1)
+    np.testing.assert_array_equal(found[:, 1:], surface[:, 1:])
+    assert (found[:, 0] == 0).all()
+    # One bright speckle in the water does not move the surface.
+    slab[0, 10, 30] = 1.0
+    assert tissue_surface_plane(slab, tissue_threshold=0.01, smooth=5)[10, 30] == surface[10, 30]
+
+
+def test_shift_alines_moves_each_aline_by_its_own_offset_and_back():
+    from linumpy.mosaic.stacking import shift_alines
+
+    rng = np.random.default_rng(0)
+    vol = rng.random((12, 4, 5)).astype(np.float32)
+    offset = rng.integers(0, 6, size=(4, 5))
+    moved = shift_alines(vol, offset)
+    for y in range(4):
+        for x in range(5):
+            k = int(offset[y, x])
+            np.testing.assert_array_equal(moved[: 12 - k, y, x], vol[k:, y, x])
+            assert (moved[12 - k :, y, x] == 0).all()
+    back = shift_alines(moved, -offset)
+    below = np.arange(12)[:, None, None] >= offset[None]
+    np.testing.assert_array_equal(back[below], vol[below])
+    assert (back[~below] == 0).all()
+
+
+def test_a_joint_made_on_moved_alines_hands_over_at_the_surface():
+    from linumpy.mosaic.stacking import shift_alines, tissue_surface_plane
+
+    incoming, surface = _slab_with_tilted_surface(level=0.4)
+    existing = np.full(incoming.shape, 0.2, dtype=np.float32)
+    found = tissue_surface_plane(incoming, smooth=1)
+    np.testing.assert_array_equal(found, surface)
+    planes = 4
+    blended = blend_cut_face(shift_alines(existing, found), shift_alines(incoming, found), planes)
+    below = np.arange(incoming.shape[0])[:, None, None] >= found[None]
+    out = np.where(below, shift_alines(blended, -found), existing)
+    depth = np.arange(incoming.shape[0])[:, None, None] - found[None]
+    # Above its surface an A-line keeps the slab above, well below it has the incoming slab.
+    np.testing.assert_array_equal(out[depth < 0], existing[depth < 0])
+    np.testing.assert_allclose(out[depth >= planes], 0.4)
+    # The cross-fade is the same on every A-line at the same depth below its surface.
+    for k in range(planes):
+        values = out[depth == k]
+        assert np.ptp(values) < 1e-6
+        assert 0.2 - 1e-6 <= values[0] <= 0.4 + 1e-6

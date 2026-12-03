@@ -1596,6 +1596,7 @@ process stack {
     # z_step_at_cut_face 1, z_step_shift_cap 1
     # z_step_checked_shift 2, z_step_second_fit 1
     # joint_level_at_handover 1
+    # joint_at_surface_of_whole_window_slabs 1
     linum-stack-slices-motor slices ${shifts_file} ${subject_name}.ome.zarr ${options}
     # The chunks are zstd-compressed already: store them, deflating gains nothing.
     echo "[stack] zipping the volume"

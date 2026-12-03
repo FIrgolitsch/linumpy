@@ -60,8 +60,10 @@ from linumpy.mosaic.stacking import (
     resolve_z_match_backend,
     rigid_euler_pad,
     scale_slice_to_median,
+    shift_alines,
     slice_tissue_median,
     surface_confidence,
+    tissue_surface_plane,
     write_slab_z_starts,
     zero_above_surface,
 )
@@ -1508,10 +1510,12 @@ def main() -> None:
             vol = crop_moving_volume(vol, moving_z_start)
             logger.debug("Slice %s: skipped first %s z-slices", slice_id, moving_z_start)
 
+        whole_window = slice_id in whole_window_slices
         if args.mask_above_surface_planes > 0:
-            vol, n_water = zero_above_surface(
-                vol, max_planes=args.mask_above_surface_planes, tissue_threshold=args.blend_tissue_threshold
-            )
+            # A slab kept from the top of its window was not cropped at its
+            # surface: the water above it can reach any depth.
+            mask_planes = vol.shape[0] if whole_window else args.mask_above_surface_planes
+            vol, n_water = zero_above_surface(vol, max_planes=mask_planes, tissue_threshold=args.blend_tissue_threshold)
             if n_water:
                 logger.debug("Slice %s: zeroed %s voxels above the tissue surface", slice_id, n_water)
 
@@ -1587,6 +1591,14 @@ def main() -> None:
         lost_slices = {int(slice_id) for slice_id in slice_config_io.signal_lost_slices(Path(args.slice_config))}
         if lost_slices:
             logger.info("slice_config flags %s as losing their signal (signal_lost)", sorted(lost_slices))
+    # Slabs kept from the top of their depth window (face_above_window): the
+    # surface lies at a different plane on every A-line, and the joint is made there.
+    whole_window_slices: set[int] = set()
+    if args.slice_config and Path(args.slice_config).exists():
+        whole_window_slices = {int(slice_id) for slice_id in slice_config_io.face_above_window_slices(Path(args.slice_config))}
+        if whole_window_slices:
+            logger.info("slice_config flags %s as kept from the window top (face_above_window)", sorted(whole_window_slices))
+    n_surface_joints = 0
     if lost_slices and args.surface_handover_planes <= 0:
         logger.warning("signal_lost in slice_config has no effect without --surface_handover_planes")
 
@@ -1688,6 +1700,30 @@ def main() -> None:
                             ref_mag,
                         )
 
+                # A slab kept from the top of its window has its surface at a
+                # different plane on every A-line. Its joint is made with every
+                # A-line moved up by its surface plane, so that the levelling,
+                # the hand-over and the cross-fade act at the surface as they do
+                # on a cropped slab. The A-lines are moved back afterwards.
+                surface = None
+                joint_block = moved_block = slab_in_place = np.empty((0, 0, 0), dtype=np.float32)
+                above_z0 = max(0, overlap_z_start - max(0, args.joint_level_planes))
+                n_above = overlap_z_start - above_z0
+                if slice_id in whole_window_slices and args.blend_cut_face_planes > 0:
+                    surface = tissue_surface_plane(moving_overlap, args.blend_tissue_threshold)
+                    if surface.any():
+                        joint_block = np.array(
+                            assembly[above_z0:overlap_z_end, dst_y0:dst_y1, dst_x0:dst_x1], dtype=np.float32
+                        )
+                        slab_in_place = np.asarray(shifted, dtype=np.float32)
+                        moved_block = shift_alines(joint_block, surface)
+                        shifted = shift_alines(slab_in_place, surface)
+                        existing = moved_block[n_above:]
+                        moving_overlap = shifted[:overlap_depth]
+                        n_surface_joints += 1
+                    else:
+                        surface = None
+
                 # Same tissue in both slabs here: level what the depth
                 # corrections left between them before they are blended.
                 if args.joint_level_planes > 0 and args.blend_cut_face_planes > 0 and overlap_depth > 2:
@@ -1709,14 +1745,18 @@ def main() -> None:
                         valid=ready,
                     )
                     if level_field is not None and level_field.any():
-                        above_z0 = max(0, overlap_z_start - args.joint_level_planes)
-                        above = np.array(assembly[above_z0:overlap_z_start, dst_y0:dst_y1, dst_x0:dst_x1], dtype=np.float32)
+                        if surface is not None:
+                            above = moved_block[:n_above]
+                        else:
+                            above = np.array(
+                                assembly[above_z0:overlap_z_start, dst_y0:dst_y1, dst_x0:dst_x1], dtype=np.float32
+                            )
                         existing = np.asarray(existing, dtype=np.float32)
                         shifted = np.asarray(shifted, dtype=np.float32)
                         level_joint(
                             above, existing, shifted[s_blend_start:], level_field, args.joint_level_planes, cell=level_cell
                         )
-                        if above.shape[0]:
+                        if above.shape[0] and surface is None:
                             assembly[above_z0:overlap_z_start, dst_y0:dst_y1, dst_x0:dst_x1] = above
                         moving_overlap = shifted[s_blend_start : s_blend_start + overlap_depth]
                         joint_level_rms.append(float(np.sqrt(np.mean(level_field[level_field != 0] ** 2))))
@@ -1748,7 +1788,18 @@ def main() -> None:
                     )
                 else:
                     blended = blend_overlap_z(existing, moving_overlap, tissue_threshold=args.blend_tissue_threshold)
-                assembly[overlap_z_start:overlap_z_end, dst_y0:dst_y1, dst_x0:dst_x1] = blended
+                if surface is None:
+                    assembly[overlap_z_start:overlap_z_end, dst_y0:dst_y1, dst_x0:dst_x1] = blended
+                else:
+                    # Back to the planes the A-lines came from. The planes above
+                    # the surface of an A-line were not part of its joint.
+                    moved_block[n_above:] = blended
+                    below = np.arange(joint_block.shape[0], dtype=np.int32)[:, None, None] >= surface[None]
+                    assembly[above_z0:overlap_z_end, dst_y0:dst_y1, dst_x0:dst_x1] = np.where(
+                        below, shift_alines(moved_block, -surface), joint_block
+                    )
+                    below = np.arange(shifted.shape[0], dtype=np.int32)[:, None, None] >= surface[None]
+                    shifted = np.where(below, shift_alines(shifted, -surface), slab_in_place)
 
                 # New contribution (always shifted[overlap:] to preserve z-spacing)
                 if z_end > z_cursor:
@@ -1785,6 +1836,8 @@ def main() -> None:
     prepare_pool.shutdown()
     if args.surface_handover_planes > 0:
         logger.info("Kept the slab above on %s voxels where the incoming slab was still above its surface", n_surface_voxels)
+    if n_surface_joints:
+        logger.info("Made %s joints at the tissue surface of each A-line (slabs kept from the window top)", n_surface_joints)
     if joint_level_rms:
         logger.info(
             "Levelled %s joints (%s on the fine scale): brightness difference in the overlap, rms over cells, "
