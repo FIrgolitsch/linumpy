@@ -35,6 +35,7 @@ from linumpy.io import slice_config as slice_config_io
 from linumpy.io.zarr import AnalysisOmeZarrWriter, read_omezarr
 from linumpy.metrics import collect_stack_metrics
 from linumpy.mosaic.stacking import (
+    apply_joint_profile_gain,
     apply_local_depth_gain,
     apply_overlap_z_gain,
     apply_rigid_euler_padded,
@@ -46,6 +47,7 @@ from linumpy.mosaic.stacking import (
     blend_overlap_z,
     crop_moving_volume,
     drop_lost_end,
+    drop_overlifted,
     enforce_z_consistency,
     estimate_overlap_z_gain_fit,
     estimate_z_blend_xy_shift,
@@ -57,11 +59,13 @@ from linumpy.mosaic.stacking import (
     flatten_slice_z_profile,
     inplane_output_point,
     joint_level_field,
+    joint_profile_gain,
     level_joint,
     overlap_z_gain_curve,
     paste_tissue,
     registration_z_overlap,
     resolve_z_match_backend,
+    restore_dropped,
     rigid_euler_pad,
     scale_slice_to_median,
     shift_alines,
@@ -254,6 +258,33 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "difference; the gain is full at the joint and falls to one over this\n"
         "many planes into each slab. Needs --blend_cut_face_planes. 0 = off.\n"
         "[%(default)s]",
+    )
+    p.add_argument(
+        "--joint_profile_lift",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="With --slab_depth_trend and --joint_level_planes: bring the slab above to the\n"
+        "incoming slab over its whole depth instead of over its last planes. The\n"
+        "difference at the joint is spread along the profile of the slab above itself,\n"
+        "so a slab that fades from its first plane is lifted from its first plane. All\n"
+        "joints are then measured in 4-pixel cells. The difference is measured before the\n"
+        "lost end of the slab above is dropped. [%(default)s]",
+    )
+    p.add_argument(
+        "--joint_profile_max_lift",
+        type=float,
+        default=16.0,
+        help="Largest gain of --joint_profile_lift. A lift above 2.7 also needs the slab\n"
+        "above to have faded below its own top by that much. [%(default)s]",
+    )
+    p.add_argument(
+        "--joint_profile_drop_lift",
+        type=float,
+        default=2.0,
+        help="With --joint_profile_lift: a voxel of the slab above that is lifted by more\n"
+        "than this, within --fill_joint_gap_planes above the surface of the incoming\n"
+        "slab, is taken out and closed like a lost end. It holds little more than\n"
+        "noise. 1 or less = keep them. [%(default)s]",
     )
     p.add_argument(
         "--surface_handover_planes",
@@ -1748,6 +1779,9 @@ def main() -> None:
 
     stacked = Counter("stack", "slabs stacked", len(z_matches))
     joint_level_rms: list[float] = []
+    n_profile_joints = 0
+    n_fine_joints = 0
+    n_overlifted = 0
     n_surface_voxels = 0
     n_surface_joints = 0
     if lost_slices and args.surface_handover_planes <= 0:
@@ -1896,8 +1930,12 @@ def main() -> None:
                 # it from the depth of its reference planes on.
                 level_planes = max(0, args.joint_level_planes)
                 level_mode = "above" if slice_id in depth_trends else "half"
+                profile_lift = args.joint_profile_lift and level_mode == "above"
                 if level_mode != "half" and level_planes > 0 and slab_z_starts:
                     level_planes = max(level_planes, overlap_z_start - slab_z_starts[-1] - trend_reference[1])
+                    if profile_lift:
+                        # The profile of the slab above is read from its first plane on.
+                        level_planes = max(level_planes, overlap_z_start - slab_z_starts[-1])
                 above_z0 = max(0, overlap_z_start - level_planes)
                 n_above = overlap_z_start - above_z0
                 if slice_id in whole_window_slices and args.blend_cut_face_planes > 0:
@@ -1924,8 +1962,12 @@ def main() -> None:
                     measure = slice(0, min(overlap_depth, 10))
                     ready = below_own_surface(moving_overlap, measure.stop)
                     # On the scale of the shadows where the slabs are known to be
-                    # aligned, over a few hundred microns where they are not.
-                    level_cell, level_sigma = (4, 1.0) if slice_id in aligned_joints else (8, 4.0)
+                    # aligned, over a few hundred microns where they are not. The
+                    # lift along the profile of the slab above is measured on the
+                    # scale of the shadows at every joint: a pull-down is held to
+                    # the difference over the whole overlap, and a lift to the
+                    # fade of the slab above, which a misaligned structure is not.
+                    level_cell, level_sigma = (4, 1.0) if slice_id in aligned_joints or profile_lift else (8, 4.0)
                     level_field = joint_level_field(
                         existing[measure],
                         moving_overlap[measure],
@@ -1943,21 +1985,79 @@ def main() -> None:
                                 assembly[above_z0:overlap_z_start, dst_y0:dst_y1, dst_x0:dst_x1], dtype=np.float32
                             )
                         existing = np.asarray(existing, dtype=np.float32)
-                        shifted = np.asarray(shifted, dtype=np.float32)
-                        level_joint(
-                            above,
-                            existing,
-                            shifted[s_blend_start:],
-                            level_field,
-                            level_planes,
-                            cell=level_cell,
-                            mode=level_mode,
-                            incoming_planes=args.joint_level_planes,
-                        )
+                        gains = None
+                        if profile_lift:
+                            # Measured with the lost end of the slab above still in
+                            # place: set to zero it has nothing to measure, and the
+                            # end that fades most would get no lift at all.
+                            measured_on = existing
+                            pull_limit = -level_field
+                            if dropped is not None:
+                                whole = restore_dropped(
+                                    np.array(assembly[above_z0:overlap_z_end, dst_y0:dst_y1, dst_x0:dst_x1], dtype=np.float32),
+                                    above_z0,
+                                    dropped,
+                                )
+                                if surface is not None:
+                                    whole = shift_alines(whole, surface)
+                                measured_on = whole[n_above:]
+                                whole_field = joint_level_field(
+                                    measured_on[measure],
+                                    moving_overlap[measure],
+                                    cell=level_cell,
+                                    tissue_threshold=args.blend_tissue_threshold,
+                                    sigma_cells=level_sigma,
+                                    min_fraction=0.3,
+                                    valid=ready,
+                                )
+                                pull_limit = np.zeros_like(level_field) if whole_field is None else -whole_field
+                            gains = joint_profile_gain(
+                                above,
+                                measured_on[measure],
+                                moving_overlap[measure],
+                                valid=ready,
+                                pull_limit=pull_limit,
+                                cell=level_cell,
+                                sigma_cells=level_sigma,
+                                tissue_threshold=args.blend_tissue_threshold,
+                                max_lift=float(np.log(max(args.joint_profile_max_lift, 1.0))),
+                            )
+                        if gains is not None:
+                            apply_joint_profile_gain(above, existing, gains[0], gains[1], cell=level_cell)
+                            if surface is None and args.joint_profile_drop_lift > 1:
+                                dropped, n_new = drop_overlifted(
+                                    above,
+                                    existing,
+                                    gains[0],
+                                    gains[1],
+                                    above_z0,
+                                    shifted,
+                                    z_start,
+                                    lost_fill,
+                                    float(np.log(args.joint_profile_drop_lift)),
+                                    dropped=dropped,
+                                    cell=level_cell,
+                                    tissue_threshold=args.blend_tissue_threshold,
+                                )
+                                n_overlifted += n_new
+                            n_profile_joints += 1
+                        else:
+                            shifted = np.asarray(shifted, dtype=np.float32)
+                            level_joint(
+                                above,
+                                existing,
+                                shifted[s_blend_start:],
+                                level_field,
+                                level_planes,
+                                cell=level_cell,
+                                mode=level_mode,
+                                incoming_planes=args.joint_level_planes,
+                            )
+                            moving_overlap = shifted[s_blend_start : s_blend_start + overlap_depth]
                         if above.shape[0] and surface is None:
                             assembly[above_z0:overlap_z_start, dst_y0:dst_y1, dst_x0:dst_x1] = above
-                        moving_overlap = shifted[s_blend_start : s_blend_start + overlap_depth]
                         joint_level_rms.append(float(np.sqrt(np.mean(level_field[level_field != 0] ** 2))))
+                        n_fine_joints += int(level_cell == 4)
 
                 # Blend
                 if args.blend_cut_face_planes > 0:
@@ -2074,9 +2174,17 @@ def main() -> None:
             "Levelled %s joints (%s on the fine scale): brightness difference in the overlap, rms over cells, "
             "median %.1f %% (largest %.1f %%)",
             len(joint_level_rms),
-            len(aligned_joints),
+            n_fine_joints,
             100.0 * float(np.median(joint_level_rms)),
             100.0 * float(np.max(joint_level_rms)),
+        )
+    if n_profile_joints:
+        logger.info(
+            "Lifted the slab above along its own profile at %s joints; "
+            "%s voxels lifted by more than %.1f were taken out next to the incoming slab",
+            n_profile_joints,
+            n_overlifted,
+            args.joint_profile_drop_lift,
         )
     if depth_trends:
         logger.info(

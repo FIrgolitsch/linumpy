@@ -1583,6 +1583,366 @@ def level_joint(
             incoming[k] *= np.exp(down * (1.0 - k / fade))
 
 
+def joint_profile_gain(
+    above: np.ndarray,
+    existing: np.ndarray,
+    incoming: np.ndarray,
+    valid: np.ndarray | None = None,
+    pull_limit: np.ndarray | None = None,
+    cell: int = 4,
+    sigma_cells: float = 1.0,
+    tissue_threshold: float = 0.01,
+    min_fraction: float = 0.3,
+    max_lift: float = 2.7726,
+    max_pull: float = 1.0,
+    free_lift: float = 1.0,
+    fade_margin: float = 0.4055,
+    top_planes: int = 3,
+    top_skip: int = 1,
+    dim_top_planes: int = 7,
+    small: float = 0.05,
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """Log gain of the slab above a joint on every one of its planes, from the incoming slab and its own profile.
+
+    A slab fades with depth by an amount that changes from slab to slab and
+    from place to place: in white matter one slab keeps 0.9 of its level to
+    its last plane and the next one 0.02. The depth trend shared with the
+    neighbours does not follow that, and a levelling that starts a few planes
+    above the joint leaves the fade above it in place. What is known is the
+    level of the incoming slab under its own cut face, and the profile of the
+    slab above itself.
+
+    The difference between the two slabs is measured on the first planes of
+    the overlap, in XY cells. Above the joint it is spread along the profile
+    of the slab above: on each plane the share of the difference by which the
+    profile has left the straight line from its level at the top to the level
+    of the incoming slab, made to grow in one direction and never above the
+    difference at the joint. A slab that fades from its first plane is lifted
+    from its first plane, a slab that holds its level to its last planes only
+    there. In the overlap every plane takes its own difference.
+
+    A lift (the slab above is darker) and a pull-down are not trusted alike.
+    A lift above ``free_lift`` needs the slab above to have faded below its
+    own top by that much. A pull-down darkens signal on the word of the
+    incoming slab: it is taken down by the rise of the incoming slab under its
+    top planes, which are dim themselves at some joints, it never exceeds
+    ``pull_limit``, and it reaches its full size on the last plane of the slab
+    above, so that the slab has no step in it at the joint.
+
+    Parameters
+    ----------
+    above : np.ndarray
+        Planes ``(N, Y, X)`` of the slab above from its first plane to the
+        joint, without the overlap.
+    existing, incoming : np.ndarray
+        The same planes ``(M, Y, X)`` of the overlap from the slab above, with
+        the end that was dropped as lost put back, and from the incoming slab.
+    valid : np.ndarray or None
+        Voxels of the overlap that may be used, see :func:`below_own_surface`.
+    pull_limit : np.ndarray or None
+        ``(Y // cell, X // cell)`` largest pull-down per cell in log units,
+        the difference over the whole overlap from :func:`joint_level_field`.
+        Zero where that has no measurement. None for no limit.
+    cell : int
+        Edge of the XY cells in pixels.
+    sigma_cells : float
+        XY smoothing in cells.
+    tissue_threshold : float
+        Intensity at or below this is background.
+    min_fraction : float
+        A cell is measured on a plane when at least this fraction of its
+        voxels is tissue.
+    max_lift, max_pull : float
+        Largest lift and largest pull-down, in log units.
+    free_lift : float
+        Lift in log units that needs no fade of the slab above.
+    fade_margin : float
+        A lift above ``free_lift`` may exceed the fade of the slab above below
+        its own top by this much, in log units.
+    top_planes : int
+        Planes that give the level at the top of the slab above, and planes of
+        the overlap that give the difference at the joint.
+    top_skip : int
+        Planes at the top of the slab above that are left out of its top level.
+    dim_top_planes : int
+        Planes of the overlap after the first ``top_planes`` on which the rise
+        of the incoming slab is measured. 0 = a pull-down is not reduced.
+    small : float
+        Below this difference in log units the profile is not used and the
+        gain grows linearly with depth.
+
+    Returns
+    -------
+    tuple of np.ndarray, or None
+        ``(gain_above, gain_overlap)`` of shapes ``(N, Y // cell, X // cell)``
+        and ``(M, Y // cell, X // cell)``: log gain for the planes above the
+        joint and for those of the overlap. None when nothing can be measured.
+        Apply with :func:`apply_joint_profile_gain`.
+    """
+    from scipy.ndimage import gaussian_filter
+
+    n, ny, nx = above.shape
+    m = existing.shape[0]
+    cy, cx = ny // cell, nx // cell
+    if n < top_skip + top_planes + 1 or m < 1 or cy < 1 or cx < 1:
+        return None
+
+    def cell_log(volume: np.ndarray, usable: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Log of the mean over the usable voxels of each cell, and the cells that have enough of them."""
+        values = np.asarray(volume[:, : cy * cell, : cx * cell], dtype=np.float32)
+        kept = usable[:, : cy * cell, : cx * cell]
+        total = np.where(kept, values, 0.0).reshape(-1, cy, cell, cx, cell).sum(axis=(2, 4))
+        count = kept.reshape(-1, cy, cell, cx, cell).sum(axis=(2, 4))
+        known = count >= min_fraction * cell * cell
+        return np.where(known, np.log(np.maximum(total / np.maximum(count, 1), 1e-6)), 0.0).astype(np.float32), known
+
+    sigma = (1.0, sigma_cells, sigma_cells)
+
+    def smooth(values: np.ndarray, known: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Smoothing over the known cells only, and the cells it reaches."""
+        cover = gaussian_filter(known.astype(np.float32), sigma)
+        out = gaussian_filter(np.where(known, values, 0.0).astype(np.float32), sigma) / np.maximum(cover, 1e-3)
+        return out, cover > 0.3
+
+    both = (np.asarray(existing) > tissue_threshold) & (np.asarray(incoming) > tissue_threshold)
+    if valid is not None:
+        both &= np.asarray(valid, dtype=bool)
+    log_existing, known = cell_log(existing, both)
+    log_incoming, _ = cell_log(incoming, both)
+    if not known.any():
+        return None
+    # Slab above minus incoming slab on every plane of the overlap.
+    diff, have_diff = smooth(log_existing - log_incoming, known)
+    level_existing, _ = smooth(log_existing, known)
+
+    # The difference and the level of the slab above at the joint: the first measured planes of the overlap.
+    order = np.cumsum(have_diff, axis=0)
+    first = have_diff & (order <= top_planes)
+    n_first = np.maximum(first.sum(axis=0), 1)
+    at_joint = np.where(first, diff, 0.0).sum(axis=0) / n_first
+    existing_at_joint = np.where(first, level_existing, 0.0).sum(axis=0) / n_first
+    measured = first.any(axis=0)
+    pull = measured & (at_joint > 0)
+    if dim_top_planes > 0:
+        # A slab whose first planes are dimmer than its planes just below is no level to pull the slab above down to.
+        level_incoming, _ = smooth(log_incoming, known)
+        later = have_diff & (order > top_planes) & (order <= top_planes + dim_top_planes)
+        incoming_first = np.where(first, level_incoming, 0.0).sum(axis=0) / n_first
+        incoming_later = np.where(later, level_incoming, 0.0).sum(axis=0) / np.maximum(later.sum(axis=0), 1)
+        rise = np.where(later.any(axis=0) & measured, np.maximum(incoming_later - incoming_first, 0.0), 0.0)
+        at_joint = np.where(pull, np.maximum(at_joint - rise, 0.0), at_joint)
+    if pull_limit is not None:
+        at_joint = np.where(pull, np.minimum(at_joint, np.maximum(pull_limit, 0.0)), at_joint)
+    at_joint = np.clip(np.where(measured, at_joint, 0.0), -max_lift, max_pull)
+
+    # Overlap: its own difference on every plane, that of the nearest measured plane where it has none.
+    plane = np.arange(m, dtype=np.int32)[:, None, None]
+    last = np.maximum.accumulate(np.where(have_diff, plane, -1), axis=0)
+    nearest = np.minimum.accumulate(np.where(have_diff, plane, m)[::-1], axis=0)[::-1]
+    source = np.where(last >= 0, last, np.minimum(nearest, m - 1))
+    carried = np.where(measured[None], np.take_along_axis(diff, source, axis=0), 0.0)
+    gain_overlap = -np.clip(carried, -max_lift, max_pull)
+    gain_overlap = np.where(pull[None], np.maximum(gain_overlap, -at_joint[None]), gain_overlap)
+
+    # Above the joint: where along the depth the slab above leaves the straight line between its two ends.
+    log_above, known_above = cell_log(above, np.asarray(above) > tissue_threshold)
+    level_above, have_above = smooth(log_above, known_above)
+    top0, top1 = top_skip, top_skip + top_planes
+    top_known = have_above[top0:top1]
+    has_top = top_known.any(axis=0)
+    top = np.where(top_known, level_above[top0:top1], 0.0).sum(axis=0) / np.maximum(top_known.sum(axis=0), 1)
+    centre = top0 + (top_planes - 1) / 2.0
+    depth = np.arange(n, dtype=np.float32) - centre
+    # A lift ends at the level of the incoming slab, one plane past the slab above: a slab that still fades at its
+    # end would be lifted too far from its own last plane. A pull-down ends on that last plane.
+    ramp_lift = np.clip(depth / (n - centre), 0.0, 1.0)[:, None, None]
+    ramp_pull = np.clip(depth / max(n - 1 - centre, 1.0), 0.0, 1.0)[:, None, None]
+    own_end = np.where(have_above[-1], level_above[-1], existing_at_joint)
+    line = np.where(
+        pull[None],
+        top[None] + (own_end - at_joint - top)[None] * ramp_pull,
+        top[None] + (existing_at_joint - at_joint - top)[None] * ramp_lift,
+    )
+    ramp = np.where(pull[None], ramp_pull, ramp_lift)
+    differs = np.abs(at_joint) > 1e-3
+    usable = have_above & has_top[None] & differs[None]
+    share = np.where(usable, np.clip((level_above - line) / np.where(differs, at_joint, 1.0)[None], 0.0, 1.0), ramp)
+    share[:top1] = 0.0
+    growing = np.maximum.accumulate(share, axis=0)
+    bounded = np.minimum.accumulate(share[::-1], axis=0)[::-1]
+    share = 0.5 * (growing + bounded)
+    trust = np.clip((np.abs(at_joint) - small) / (2.0 * small), 0.0, 1.0)[None]
+    share = trust * share + (1.0 - trust) * ramp
+    gain_above = -at_joint[None] * share
+
+    # A lift above the free one needs the slab above to have faded below its own top by that much.
+    faded = np.maximum(free_lift, top[None] - level_above + fade_margin)
+    gain_above = np.minimum(gain_above, np.where(have_above & has_top[None], faded, free_lift))
+    level_overlap = np.take_along_axis(level_existing, source, axis=0)
+    faded = np.maximum(free_lift, top[None] - level_overlap + fade_margin)
+    gain_overlap = np.minimum(gain_overlap, np.where(has_top[None] & measured[None], faded, free_lift))
+    return gain_above.astype(np.float32), gain_overlap.astype(np.float32)
+
+
+def apply_joint_profile_gain(
+    above: np.ndarray,
+    overlap: np.ndarray,
+    gain_above: np.ndarray,
+    gain_overlap: np.ndarray,
+    cell: int = 4,
+) -> None:
+    """Apply the gains of :func:`joint_profile_gain` to the slab above a joint, in place.
+
+    Parameters
+    ----------
+    above : np.ndarray
+        Planes ``(N, Y, X)`` of the slab above, up to the joint.
+    overlap : np.ndarray
+        Planes ``(Z, Y, X)`` of the slab above in the overlap. Planes past
+        those the gain was measured on take the gain of the last one.
+    gain_above, gain_overlap : np.ndarray
+        Log gains per plane and per cell from :func:`joint_profile_gain`.
+    cell : int
+        Edge of the XY cells in pixels.
+    """
+    shape = (overlap.shape[1], overlap.shape[2])
+    for k in range(above.shape[0]):
+        above[k] *= np.exp(upsample_plane(gain_above[k], cell, shape))
+    factor = None
+    for k in range(overlap.shape[0]):
+        if k < gain_overlap.shape[0]:
+            factor = np.exp(upsample_plane(gain_overlap[k], cell, shape))
+        overlap[k] *= factor
+
+
+def restore_dropped(block: np.ndarray, first_plane: int, dropped: tuple[int, int, np.ndarray, np.ndarray]) -> np.ndarray:
+    """Put the voxels that were dropped at a joint back into a block of the stack, in place.
+
+    Parameters
+    ----------
+    block : np.ndarray
+        Planes ``(Z, Y, X)`` of the stack.
+    first_plane : int
+        Stack plane of ``block[0]``.
+    dropped : tuple
+        ``(first, stop, mask, values)``: the stack planes ``[first, stop)`` the
+        mask ``(stop - first, Y, X)`` covers and the values of its voxels, in
+        the order of ``block[mask]``.
+
+    Returns
+    -------
+    np.ndarray
+        ``block``.
+    """
+    first, stop, mask, values = dropped
+    lo, hi = max(first, first_plane), min(stop, first_plane + block.shape[0])
+    if hi <= lo:
+        return block
+    full = np.zeros(mask.shape, dtype=np.float32)
+    full[mask] = values
+    part = mask[lo - first : hi - first]
+    block[lo - first_plane : hi - first_plane][part] = full[lo - first : hi - first][part]
+    return block
+
+
+def drop_overlifted(
+    above: np.ndarray,
+    overlap: np.ndarray,
+    gain_above: np.ndarray,
+    gain_overlap: np.ndarray,
+    above_first_plane: int,
+    incoming: np.ndarray,
+    incoming_first_plane: int,
+    reach: int,
+    drop_lift: float,
+    dropped: tuple[int, int, np.ndarray, np.ndarray] | None = None,
+    cell: int = 4,
+    tissue_threshold: float = 0.01,
+) -> tuple[tuple[int, int, np.ndarray, np.ndarray] | None, int]:
+    """Take out the voxels of the slab above that a joint lift raised too far, where the incoming slab is near.
+
+    A voxel that needs a lift above ``drop_lift`` holds little more than
+    noise, and the lift makes that noise as bright as tissue: grainy planes
+    right above the joint. Within ``reach`` planes above the surface of the
+    incoming slab such a voxel is taken out like a lost end, see
+    :func:`drop_lost_end`, so that the run can be closed from both sides. The
+    voxels that were dropped before the lift are given their lifted value, for
+    those that nothing replaces.
+
+    Parameters
+    ----------
+    above, overlap : np.ndarray
+        Planes ``(N, Y, X)`` of the slab above up to the joint and ``(M, Y, X)``
+        in the overlap, after :func:`apply_joint_profile_gain`. The voxels
+        taken out are set to zero in place.
+    gain_above, gain_overlap : np.ndarray
+        The log gains that were applied.
+    above_first_plane : int
+        Stack plane of ``above[0]``. The overlap follows ``above``.
+    incoming : np.ndarray
+        The incoming slab ``(Z, Y, X)``.
+    incoming_first_plane : int
+        Stack plane of ``incoming[0]``.
+    reach : int
+        Planes above the surface of the incoming slab in which a voxel is
+        taken out, and planes above the first plane of the incoming slab the
+        record of dropped voxels starts at.
+    drop_lift : float
+        Log gain above which a voxel is taken out.
+    dropped : tuple or None
+        Voxels dropped at this joint before, as ``(first, stop, mask, values)``
+        over the planes from ``reach`` above the incoming slab to the end of
+        the overlap.
+    cell : int
+        Edge of the XY cells of the gains in pixels.
+    tissue_threshold : float
+        Intensity at or below this is background.
+
+    Returns
+    -------
+    tuple
+        The record of all dropped voxels with their lifted values, None when
+        there is none, and the number of voxels taken out here.
+    """
+    ny, nx = overlap.shape[1:]
+    joint = above_first_plane + above.shape[0]
+    has_tissue = np.asarray(incoming) > tissue_threshold
+    surface = np.where(has_tissue.any(axis=0), incoming_first_plane + np.argmax(has_tissue, axis=0), np.inf)
+    surface = surface.astype(np.float32)
+    first, stop = max(0, incoming_first_plane - reach), joint + overlap.shape[0]
+    values = np.zeros((stop - first, ny, nx), dtype=np.float32)
+    mask = np.zeros(values.shape, dtype=bool)
+    if dropped is not None:
+        if (dropped[0], dropped[1]) != (first, stop):
+            return dropped, 0
+        mask = dropped[2].copy()
+        values[mask] = dropped[3]
+    n_new = 0
+    for p in range(first, stop):
+        if p < joint:
+            k = p - above_first_plane
+            if k < 0 or k >= gain_above.shape[0]:
+                continue
+            gain = upsample_plane(gain_above[k], cell, (ny, nx))
+            source = above[k]
+        else:
+            k = p - joint
+            gain = upsample_plane(gain_overlap[min(k, gain_overlap.shape[0] - 1)], cell, (ny, nx))
+            source = overlap[k]
+        i = p - first
+        values[i] *= np.exp(gain)
+        near = (p >= surface - reach) & np.isfinite(surface)
+        new = (gain > drop_lift) & near & (source > tissue_threshold) & ~mask[i]
+        if new.any():
+            values[i][new] = source[new]
+            source[new] = 0.0
+            mask[i] |= new
+            n_new += int(new.sum())
+    if not mask.any():
+        return None, 0
+    return (first, stop, mask, values[mask]), n_new
+
+
 def paste_tissue(
     existing: np.ndarray,
     incoming: np.ndarray,

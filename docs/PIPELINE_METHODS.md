@@ -678,6 +678,35 @@ Three things follow from the same measurement:
   `stack_joint_level_planes` measures in the overlap is the error of the deep
   end of the slab above. That slab takes the whole difference, ramped in from
   its reference planes to the joint; the incoming slab is left as it is.
+- **Lift along the profile of the slab.** The fade of a slab changes from slab
+  to slab and from place to place: in a white matter bundle one slab keeps 0.9
+  of its level to its last plane and its neighbour 0.02. The trend is a median
+  over neighbours and does not follow that, and a ramp from the reference
+  planes leaves a slab that fades from its first plane dark above the joint.
+  With `stack_joint_profile_lift` the difference at the joint is spread over
+  the whole slab above along the profile of that slab itself: on each plane the
+  share of the difference by which the profile has left the straight line from
+  its level in planes 2 to 4 to the level of the incoming slab, growing in one
+  direction and never above the difference at the joint. The difference is
+  measured on the first three planes of the overlap in 4-pixel cells at every
+  joint, with the lost end of the slab above still in place: once that end is
+  set to zero the overlap has nothing to measure, and the end that fades most
+  would get no lift. A lift and a pull-down are held by different evidence. A
+  lift above 2.7 needs the slab above to have faded below its own top by that
+  much, up to `stack_joint_profile_max_lift` (16); a voxel lifted by more than
+  `stack_joint_profile_drop_lift` (2) within `stack_fill_joint_gap_planes`
+  above the surface of the incoming slab holds little more than noise and is
+  dropped and closed like a lost end. A pull-down darkens signal on the word
+  of the incoming slab: it never exceeds the difference over the whole overlap
+  (nothing where the two slabs do not share tissue on 30 % of it, as at a
+  brain edge), it is taken down by the rise of the incoming slab under its own
+  first planes, which are dim at some joints, and it reaches its full size on
+  the last plane of the slab above. Measured after the bias field step as the
+  share of 8-pixel cells whose level steps by more than 20 % across a joint:
+  12.4 % to 8.2 % in sub-21 and 9.6 % to 6.6 % in sub-18, against 6.0 % and
+  6.6 % for the same measure in the middle of the slabs. A structure that
+  brightens inside a slab is part of the profile of that slab, so a pull-down
+  dims it over a few planes more than the ramp did.
 
 The first slab is water-masked like the others when the option is on. Two
 side effects: tissue that attenuates fast takes the level of its shallow

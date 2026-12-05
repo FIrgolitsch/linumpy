@@ -1515,3 +1515,141 @@ def test_level_joint_rejects_an_unknown_mode():
     one = np.ones((2, 8, 8), dtype=np.float32)
     with pytest.raises(ValueError, match="Unknown joint levelling mode"):
         level_joint(one, one.copy(), one.copy(), np.zeros((2, 2), dtype=np.float32), planes=2, mode="both")
+
+
+def _profile_gain(*args: Any, **kwargs: Any) -> tuple[np.ndarray, np.ndarray]:
+    """The gains of a joint that can be measured."""
+    from linumpy.mosaic.stacking import joint_profile_gain
+
+    gains = joint_profile_gain(*args, **kwargs)
+    assert gains is not None
+    return gains
+
+
+def _slab_with_profile(log_slope: float, start: int, n: int = 20, m: int = 8) -> tuple[np.ndarray, np.ndarray]:
+    """A slab at 0.4 whose log level changes by ``log_slope`` per plane from plane ``start``: above the joint, overlap."""
+    depth = np.maximum(np.arange(n + m, dtype=np.float32) - start, 0.0)
+    slab = np.broadcast_to((0.4 * np.exp(log_slope * depth))[:, None, None], (n + m, 32, 32)).astype(np.float32)
+    return slab[:n].copy(), slab[n:].copy()
+
+
+def test_joint_profile_gain_lifts_a_fading_slab_from_where_it_fades():
+    from linumpy.mosaic.stacking import apply_joint_profile_gain
+
+    above, existing = _slab_with_profile(-0.15, start=8)
+    incoming = np.full(existing.shape, 0.4, dtype=np.float32)
+    assert above[-1, 0, 0] < 0.1
+    gain_above, gain_overlap = _profile_gain(above, existing, incoming)
+    # Nothing where the slab still holds its level, a lift that grows with the fade below.
+    assert np.abs(gain_above[:6]).max() < 0.05
+    assert (np.diff(gain_above, axis=0) >= -1e-6).all()
+    apply_joint_profile_gain(above, existing, gain_above, gain_overlap)
+    assert np.abs(above / 0.4 - 1.0).max() < 0.1
+    assert np.abs(existing / 0.4 - 1.0).max() < 0.1
+
+
+def test_joint_profile_gain_lifts_only_the_end_of_a_slab_that_holds_its_level():
+    above, existing = _slab_with_profile(-0.3, start=16)
+    incoming = np.full(existing.shape, 0.4, dtype=np.float32)
+    gain_above, _ = _profile_gain(above, existing, incoming)
+    assert np.abs(gain_above[:14]).max() < 0.05
+    assert gain_above[-1].min() > 0.6
+
+
+def test_joint_profile_gain_holds_a_pull_down_to_the_whole_overlap():
+    above, existing = _slab_with_profile(0.035, start=0)
+    incoming = np.full(existing.shape, 0.4, dtype=np.float32)
+    cells = (above.shape[1] // 4, above.shape[2] // 4)
+    # The whole overlap has no measurement: the slab above is left as it is.
+    gain_above, gain_overlap = _profile_gain(above, existing, incoming, pull_limit=np.zeros(cells, dtype=np.float32))
+    assert np.abs(gain_above).max() < 1e-6
+    assert np.abs(gain_overlap).max() < 1e-6
+    # It has one: the pull-down is at its full size on the last plane, with no step in the slab at the joint.
+    gain_above, gain_overlap = _profile_gain(above, existing, incoming, pull_limit=np.ones(cells, dtype=np.float32))
+    assert np.abs(gain_above[:4]).max() < 1e-6
+    assert (np.diff(gain_above, axis=0) <= 1e-6).all()
+    at_joint = float(np.log(2.0)) + 0.035
+    assert np.abs(gain_above[-1] + at_joint).max() < 0.1
+    assert np.abs(gain_above[-1] - gain_overlap[0]).max() < 0.1
+    # Never more than the limit.
+    half = np.full(cells, 0.2, dtype=np.float32)
+    gain_above, gain_overlap = _profile_gain(above, existing, incoming, pull_limit=half)
+    assert gain_above.min() > -0.2 - 1e-6
+    assert gain_overlap.min() > -0.2 - 1e-6
+
+
+def test_joint_profile_gain_does_not_pull_down_to_a_dim_top_of_the_incoming_slab():
+    above = np.full((20, 32, 32), 0.4, dtype=np.float32)
+    existing = np.full((10, 32, 32), 0.4, dtype=np.float32)
+    incoming = existing.copy()
+    incoming[:3] = 0.2
+    gain_above, _ = _profile_gain(above, existing, incoming, dim_top_planes=0)
+    assert gain_above[-1].max() < -0.3
+    gain_above, _ = _profile_gain(above, existing, incoming)
+    assert np.abs(gain_above).max() < 0.1
+
+
+def test_joint_profile_gain_needs_a_fade_for_a_large_lift():
+    # The slab above is at one level over its whole depth and the incoming slab ten times brighter:
+    # not a fade, the lift stops at the free one.
+    above = np.full((20, 32, 32), 0.05, dtype=np.float32)
+    existing = np.full((8, 32, 32), 0.05, dtype=np.float32)
+    incoming = np.full((8, 32, 32), 0.5, dtype=np.float32)
+    gain_above, gain_overlap = _profile_gain(above, existing, incoming, free_lift=1.0, fade_margin=0.4)
+    assert gain_above.max() <= 1.4 + 1e-5
+    assert gain_overlap.max() <= 1.4 + 1e-5
+
+
+def test_joint_profile_gain_returns_none_without_tissue_in_both_slabs():
+    from linumpy.mosaic.stacking import joint_profile_gain
+
+    above = np.full((20, 32, 32), 0.4, dtype=np.float32)
+    existing = np.full((8, 32, 32), 0.4, dtype=np.float32)
+    assert joint_profile_gain(above, existing, np.zeros_like(existing)) is None
+    assert joint_profile_gain(above[:3], existing, existing) is None
+
+
+def test_drop_overlifted_takes_out_what_was_lifted_too_far_next_to_the_incoming_slab():
+    from linumpy.mosaic.stacking import drop_overlifted, restore_dropped
+
+    above = np.full((6, 8, 8), 0.3, dtype=np.float32)
+    overlap = np.full((4, 8, 8), 0.3, dtype=np.float32)
+    gain_above = np.zeros((6, 2, 2), dtype=np.float32)
+    gain_above[3:] = np.log(4.0)
+    gain_overlap = np.zeros((4, 2, 2), dtype=np.float32)
+    incoming = np.zeros((6, 8, 8), dtype=np.float32)
+    incoming[:, :, :4] = 0.3
+    before = np.zeros((6, 8, 8), dtype=bool)
+    before[1, 7, 7] = True
+    dropped = (98, 104, before, np.array([0.05], dtype=np.float32))
+    record, n_new = drop_overlifted(
+        above, overlap, gain_above, gain_overlap, 94, incoming, 100, reach=2, drop_lift=float(np.log(2.0)), dropped=dropped
+    )
+    # Lifted by 4 on planes 97 to 99; the incoming slab has its surface at plane 100 on the left half.
+    assert n_new == 2 * 8 * 4
+    assert (above[4:, :, :4] == 0).all()
+    assert (above[3] == np.float32(0.3)).all()
+    assert (above[4:, :, 4:] == np.float32(0.3)).all()
+    assert (overlap == np.float32(0.3)).all()
+    assert record is not None
+    assert record[:2] == (98, 104)
+    # The voxel dropped before the lift comes back with its lifted value, the others as they were taken out.
+    block = restore_dropped(np.zeros((10, 8, 8), dtype=np.float32), 96, record)
+    assert block[3, 7, 7] == pytest.approx(0.2)
+    assert (block[2:4, :, :4] == np.float32(0.3)).all()
+    assert block.sum() == pytest.approx(0.2 + 64 * 0.3, rel=1e-5)
+
+
+def test_drop_overlifted_leaves_a_record_of_other_planes_alone():
+    from linumpy.mosaic.stacking import drop_overlifted
+
+    above = np.full((6, 8, 8), 0.3, dtype=np.float32)
+    overlap = np.full((4, 8, 8), 0.3, dtype=np.float32)
+    gain_above = np.full((6, 2, 2), np.log(4.0), dtype=np.float32)
+    gain_overlap = np.zeros((4, 2, 2), dtype=np.float32)
+    incoming = np.full((6, 8, 8), 0.3, dtype=np.float32)
+    other = (90, 96, np.zeros((6, 8, 8), dtype=bool), np.zeros(0, dtype=np.float32))
+    record, n_new = drop_overlifted(above, overlap, gain_above, gain_overlap, 94, incoming, 100, 2, 0.5, dropped=other)
+    assert record is other
+    assert n_new == 0
+    assert (above == np.float32(0.3)).all()

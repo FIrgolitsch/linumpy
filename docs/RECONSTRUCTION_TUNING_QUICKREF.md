@@ -55,6 +55,7 @@ step-by-step workflow (template → `linum-suggest-params` → upstream gates
 | A dark band with black holes under the first planes of one slab, where the slab above shows tissue (the slab has lost its signal below its top: sub-18 z21, z23, z25) | `signal_lost=true` for those slices in `slice_config.csv` (needs `stack_surface_handover_planes`) |
 | A band at every joint that changes from place to place, darker under bright structures (what the depth corrections left in each slab) | `stack_joint_level_planes=10` |
 | Notched tissue outline and dark dots at every joint | `stack_fill_joint_gap_planes=6` |
+| White matter that goes dark towards the end of every slab, a ladder of dark rungs along a bundle, with `stack_slab_depth_trend` and `stack_joint_level_planes` on (the fade of a slab differs from that of its neighbours) | `stack_joint_profile_lift=true` |
 | Bright hard-edged patches in white matter deep in a slab | `compensate_attenuation_lateral_footprint=true` with `compensate_attenuation_lateral_sigma>0` |
 | A hard-edged region inside the tissue that is brighter than the tissue around it over the whole depth of a slab; the attenuation log says "Too little tissue to calibrate" | `compensate_attenuation_tissue_mask='column'` |
 | Some slabs fall off quickly with depth and others are flat (seen in the side views of single slabs) | `compensate_psf_method='pooled'` |
