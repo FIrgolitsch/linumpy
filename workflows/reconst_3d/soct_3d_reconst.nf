@@ -1564,6 +1564,8 @@ process stack {
     def joint_profile_flag = params.stack_joint_profile_lift
         ? " --joint_profile_lift --joint_profile_max_lift ${params.stack_joint_profile_max_lift} --joint_profile_drop_lift ${params.stack_joint_profile_drop_lift}"
         : ""
+    // A change of the lift itself: on its own line only when the lift is on, so the other subjects keep their stack.
+    def joint_profile_marker = params.stack_joint_profile_lift ? "\n    # joint_profile_lift_held_to_own_top 1" : ""
     def surface_handover_flag = params.stack_surface_handover_planes > 0 ? " --surface_handover_planes ${params.stack_surface_handover_planes}" : ""
     def ignore_manual_z_flag = params.use_manual_z_overlap ? "" : " --ignore_manual_z"
     // In the hashed script block so a default-only Python change cannot cache-hit.
@@ -1602,7 +1604,7 @@ process stack {
     # z_step_at_cut_face 1, z_step_shift_cap 1
     # z_step_checked_shift 2, z_step_second_fit 1
     # joint_level_at_handover 1
-    # joint_at_surface_of_whole_window_slabs 1
+    # joint_at_surface_of_whole_window_slabs 1${joint_profile_marker}
     linum-stack-slices-motor slices ${shifts_file} ${subject_name}.ome.zarr ${options}
     # The chunks are zstd-compressed already: store them, deflating gains nothing.
     echo "[stack] zipping the volume"

@@ -692,19 +692,39 @@ Three things follow from the same measurement:
   joint, with the lost end of the slab above still in place: once that end is
   set to zero the overlap has nothing to measure, and the end that fades most
   would get no lift. A lift and a pull-down are held by different evidence. A
-  lift above 2.7 needs the slab above to have faded below its own top by that
-  much, up to `stack_joint_profile_max_lift` (16); a voxel lifted by more than
-  `stack_joint_profile_drop_lift` (2) within `stack_fill_joint_gap_planes`
+  lift repairs a fade, and a slab that fades was brighter at its own top: no
+  plane is lifted more than 1.5 times above the top level of its own slab, up
+  to `stack_joint_profile_max_lift` (16). That holds on the level each plane
+  has itself: where the surface of the incoming slab dips, the planes of the
+  overlap above the dip take the gain of a plane further down, and the fade
+  down there is no reason to lift them. The first planes of the incoming
+  slab alone are no reason to lift. In places they are several times brighter
+  than the tissue below them, and a slab above that holds its level there
+  would be raised to a level no tissue has, a bright sheet on the joint plane.
+  Under the middle of every tile they carry a bright spot, which a lift copies
+  onto the slab above as a lattice of dots. A lift on the first three planes
+  of the overlap is therefore never larger than the planes below them lead to,
+  the difference of planes 4 to 6 carried on along its trend from planes 7 to
+  9: a spot is back to its level two planes down, a bundle that fades fast in
+  the incoming slab keeps falling and keeps its lift. A voxel lifted by more
+  than `stack_joint_profile_drop_lift` (2) within `stack_fill_joint_gap_planes`
   above the surface of the incoming slab holds little more than noise and is
-  dropped and closed like a lost end. A pull-down darkens signal on the word
+  dropped and closed like a lost end; where nothing replaces it, it keeps a
+  lift of at most that. A pull-down darkens signal on the word
   of the incoming slab: it never exceeds the difference over the whole overlap
   (nothing where the two slabs do not share tissue on 30 % of it, as at a
   brain edge), it is taken down by the rise of the incoming slab under its own
   first planes, which are dim at some joints, and it reaches its full size on
   the last plane of the slab above. Measured after the bias field step as the
   share of 8-pixel cells whose level steps by more than 20 % across a joint:
-  12.4 % to 8.2 % in sub-21 and 9.6 % to 6.6 % in sub-18, against 6.0 % and
-  6.6 % for the same measure in the middle of the slabs. A structure that
+  12.4 % to 8.3 % in sub-21, 9.6 % to 6.7 % in sub-18, 8.5 % to 6.6 % in
+  sub-19 and 14.8 % to 10.6 % in sub-22, against 6.0 %, 6.0 %, 8.5 % and 8.9 %
+  for the same measure in the middle of the slabs. A step across the joint
+  does not see a sheet that lies on both sides of it, so the joint planes are
+  measured too: the share of the voxels in the seven planes around a joint
+  that are above 1.5 times the tissue 6 to 8 planes above and below them went
+  from 0.51 % to 0.30 % in sub-21, 0.26 % to 0.22 % in sub-18, 0.19 % to
+  0.16 % in sub-19 and 0.65 % to 0.36 % in sub-22. A structure that
   brightens inside a slab is part of the profile of that slab, so a pull-down
   dims it over a few planes more than the ramp did.
 

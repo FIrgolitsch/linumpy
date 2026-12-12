@@ -274,8 +274,8 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "--joint_profile_max_lift",
         type=float,
         default=16.0,
-        help="Largest gain of --joint_profile_lift. A lift above 2.7 also needs the slab\n"
-        "above to have faded below its own top by that much. [%(default)s]",
+        help="Largest gain of --joint_profile_lift. No plane is lifted more than 1.5 times\n"
+        "above the top level of its own slab: a lift repairs a fade. [%(default)s]",
     )
     p.add_argument(
         "--joint_profile_drop_lift",
@@ -284,7 +284,8 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         help="With --joint_profile_lift: a voxel of the slab above that is lifted by more\n"
         "than this, within --fill_joint_gap_planes above the surface of the incoming\n"
         "slab, is taken out and closed like a lost end. It holds little more than\n"
-        "noise. 1 or less = keep them. [%(default)s]",
+        "noise. A dropped voxel that nothing replaces keeps a lift of at most this.\n"
+        "1 or less = keep them. [%(default)s]",
     )
     p.add_argument(
         "--surface_handover_planes",

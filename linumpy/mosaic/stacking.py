@@ -1595,7 +1595,7 @@ def joint_profile_gain(
     min_fraction: float = 0.3,
     max_lift: float = 2.7726,
     max_pull: float = 1.0,
-    free_lift: float = 1.0,
+    free_lift: float = 0.4055,
     fade_margin: float = 0.4055,
     top_planes: int = 3,
     top_skip: int = 1,
@@ -1622,8 +1622,17 @@ def joint_profile_gain(
     there. In the overlap every plane takes its own difference.
 
     A lift (the slab above is darker) and a pull-down are not trusted alike.
-    A lift above ``free_lift`` needs the slab above to have faded below its
-    own top by that much. A pull-down darkens signal on the word of the
+    A lift is a repair of the fade of the slab above, and a slab that fades
+    was brighter at its own top: the lift never brings a plane more than
+    ``fade_margin`` above the top level of its own slab. The first planes of
+    the incoming slab alone are no reason to lift: they are much brighter than
+    the tissue below them in places, and a slab above that holds its level
+    there would be raised to a level that no tissue has. For the same reason
+    a lift on the first planes of the overlap is never larger than the
+    planes below them lead to, their difference carried on along its own
+    trend: a bright spot of the incoming slab under the middle of a tile is
+    back to its level one or two planes down, while tissue that fades fast in
+    the incoming slab keeps falling. A pull-down darkens signal on the word of the
     incoming slab: it is taken down by the rise of the incoming slab under its
     top planes, which are dim themselves at some joints, it never exceeds
     ``pull_limit``, and it reaches its full size on the last plane of the slab
@@ -1655,18 +1664,22 @@ def joint_profile_gain(
     max_lift, max_pull : float
         Largest lift and largest pull-down, in log units.
     free_lift : float
-        Lift in log units that needs no fade of the slab above.
+        Largest lift in log units where the top level of the slab above is
+        not known.
     fade_margin : float
-        A lift above ``free_lift`` may exceed the fade of the slab above below
-        its own top by this much, in log units.
+        A lift may bring a plane of the slab above this much above the top
+        level of its own slab, in log units.
     top_planes : int
         Planes that give the level at the top of the slab above, and planes of
         the overlap that give the difference at the joint.
     top_skip : int
         Planes at the top of the slab above that are left out of its top level.
     dim_top_planes : int
-        Planes of the overlap after the first ``top_planes`` on which the rise
-        of the incoming slab is measured. 0 = a pull-down is not reduced.
+        Planes of the overlap after the first ``top_planes`` on which the
+        incoming slab is taken to be under its own top: the rise of the
+        incoming slab to them reduces a pull-down, and the trend of the
+        difference on the first ``2 * top_planes`` of them limits a lift.
+        0 = neither.
     small : float
         Below this difference in log units the profile is not used and the
         gain grows linearly with depth.
@@ -1723,14 +1736,29 @@ def joint_profile_gain(
     existing_at_joint = np.where(first, level_existing, 0.0).sum(axis=0) / n_first
     measured = first.any(axis=0)
     pull = measured & (at_joint > 0)
+    lift = measured & (at_joint < 0)
+    # The difference on the planes below the first ones, where the incoming slab is under its own top.
+    later_limit = np.full(at_joint.shape, -np.inf, dtype=np.float32)
     if dim_top_planes > 0:
         # A slab whose first planes are dimmer than its planes just below is no level to pull the slab above down to.
         level_incoming, _ = smooth(log_incoming, known)
         later = have_diff & (order > top_planes) & (order <= top_planes + dim_top_planes)
+        n_later = np.maximum(later.sum(axis=0), 1)
         incoming_first = np.where(first, level_incoming, 0.0).sum(axis=0) / n_first
-        incoming_later = np.where(later, level_incoming, 0.0).sum(axis=0) / np.maximum(later.sum(axis=0), 1)
+        incoming_later = np.where(later, level_incoming, 0.0).sum(axis=0) / n_later
         rise = np.where(later.any(axis=0) & measured, np.maximum(incoming_later - incoming_first, 0.0), 0.0)
         at_joint = np.where(pull, np.maximum(at_joint - rise, 0.0), at_joint)
+        # A lift on the first planes of the overlap that is larger than the planes below them lead to is asked for
+        # by a bright top of the incoming slab, such as the spot under the middle of a tile, which is back to its
+        # level one or two planes down. The difference of the next planes is carried on to the first ones along
+        # its own trend: tissue that fades fast in the incoming slab keeps falling, and keeps its lift.
+        below = have_diff & (order > top_planes) & (order <= 2 * top_planes)
+        deeper = have_diff & (order > 2 * top_planes) & (order <= 3 * top_planes)
+        diff_below = np.where(below, diff, 0.0).sum(axis=0) / np.maximum(below.sum(axis=0), 1)
+        diff_deeper = np.where(deeper, diff, 0.0).sum(axis=0) / np.maximum(deeper.sum(axis=0), 1)
+        led_to = np.where(deeper.any(axis=0), 2.0 * diff_below - diff_deeper, diff_below)
+        later_limit = np.where(lift & below.any(axis=0), np.minimum(led_to, 0.0), -np.inf).astype(np.float32)
+        at_joint = np.where(lift, np.maximum(at_joint, later_limit), at_joint)
     if pull_limit is not None:
         at_joint = np.where(pull, np.minimum(at_joint, np.maximum(pull_limit, 0.0)), at_joint)
     at_joint = np.clip(np.where(measured, at_joint, 0.0), -max_lift, max_pull)
@@ -1741,6 +1769,8 @@ def joint_profile_gain(
     nearest = np.minimum.accumulate(np.where(have_diff, plane, m)[::-1], axis=0)[::-1]
     source = np.where(last >= 0, last, np.minimum(nearest, m - 1))
     carried = np.where(measured[None], np.take_along_axis(diff, source, axis=0), 0.0)
+    on_first = np.take_along_axis(first, source, axis=0)
+    carried = np.where(on_first & lift[None], np.maximum(carried, later_limit[None]), carried)
     gain_overlap = -np.clip(carried, -max_lift, max_pull)
     gain_overlap = np.where(pull[None], np.maximum(gain_overlap, -at_joint[None]), gain_overlap)
 
@@ -1775,11 +1805,15 @@ def joint_profile_gain(
     share = trust * share + (1.0 - trust) * ramp
     gain_above = -at_joint[None] * share
 
-    # A lift above the free one needs the slab above to have faded below its own top by that much.
-    faded = np.maximum(free_lift, top[None] - level_above + fade_margin)
+    # A lift repairs a fade: no plane is brought more than the margin above the top level of its own slab.
+    faded = np.maximum(top[None] - level_above + fade_margin, 0.0)
     gain_above = np.minimum(gain_above, np.where(have_above & has_top[None], faded, free_lift))
-    level_overlap = np.take_along_axis(level_existing, source, axis=0)
-    faded = np.maximum(free_lift, top[None] - level_overlap + fade_margin)
+    # On the level each plane of the overlap has itself: a plane the incoming slab does not reach yet takes the
+    # gain of a plane further down, where the slab above has faded more, and is not lifted by that fade.
+    log_own, known_own = cell_log(existing, np.asarray(existing) > tissue_threshold)
+    level_own, have_own = smooth(log_own, known_own)
+    level_overlap = np.where(have_own, level_own, np.take_along_axis(level_existing, source, axis=0))
+    faded = np.maximum(top[None] - level_overlap + fade_margin, 0.0)
     gain_overlap = np.minimum(gain_overlap, np.where(has_top[None] & measured[None], faded, free_lift))
     return gain_above.astype(np.float32), gain_overlap.astype(np.float32)
 
@@ -1866,8 +1900,9 @@ def drop_overlifted(
     right above the joint. Within ``reach`` planes above the surface of the
     incoming slab such a voxel is taken out like a lost end, see
     :func:`drop_lost_end`, so that the run can be closed from both sides. The
-    voxels that were dropped before the lift are given their lifted value, for
-    those that nothing replaces.
+    voxels that were dropped, before the lift or here, are kept with a lift of
+    at most ``drop_lift`` for those that nothing replaces: at the full lift
+    the noise they hold would stand far above the tissue around them.
 
     Parameters
     ----------
@@ -1888,7 +1923,8 @@ def drop_overlifted(
         taken out, and planes above the first plane of the incoming slab the
         record of dropped voxels starts at.
     drop_lift : float
-        Log gain above which a voxel is taken out.
+        Log gain above which a voxel is taken out, and the largest lift a
+        dropped voxel keeps.
     dropped : tuple or None
         Voxels dropped at this joint before, as ``(first, stop, mask, values)``
         over the planes from ``reach`` above the incoming slab to the end of
@@ -1930,11 +1966,11 @@ def drop_overlifted(
             gain = upsample_plane(gain_overlap[min(k, gain_overlap.shape[0] - 1)], cell, (ny, nx))
             source = overlap[k]
         i = p - first
-        values[i] *= np.exp(gain)
+        values[i] *= np.exp(np.minimum(gain, drop_lift))
         near = (p >= surface - reach) & np.isfinite(surface)
         new = (gain > drop_lift) & near & (source > tissue_threshold) & ~mask[i]
         if new.any():
-            values[i][new] = source[new]
+            values[i][new] = source[new] * np.exp(drop_lift - gain[new])
             source[new] = 0.0
             mask[i] |= new
             n_new += int(new.sum())
