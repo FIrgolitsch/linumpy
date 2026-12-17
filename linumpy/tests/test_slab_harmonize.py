@@ -317,14 +317,14 @@ def test_slab_depth_trends_need_tissue_in_enough_slabs():
 
 def test_slab_reference_gains_recover_per_slab_factors():
     factors = np.array([1.0, 1.5, 0.7, 1.0, 1.8, 1.1, 0.6, 1.0])
-    levels, weights = _slab_levels_by_depth(n_slabs=len(factors), cells=(8, 8))
+    levels, weights = _slab_levels_by_depth(n_slabs=len(factors), cells=(40, 40))
     for level, factor in zip(levels, factors, strict=True):
         level += np.log(factor)
     gains, steps = slab_reference_gains(levels, weights, reference=(4, 12))
     np.testing.assert_allclose(steps, np.diff(np.log(factors)), atol=1e-4)
     recovered = np.exp(gains - gains.mean())
     expected = factors / np.exp(np.log(factors).mean())
-    # The loose pull towards the common level shrinks the estimate a little.
+    # The pull towards the common level shrinks the estimate a little.
     np.testing.assert_allclose(recovered, expected, rtol=0.12)
 
 
@@ -375,6 +375,101 @@ def test_slab_reference_gains_ignore_the_cells_where_the_tissue_of_a_slab_ends()
     _, steps = slab_reference_gains(levels, weights)
     np.testing.assert_allclose(steps[:4], 0.0, atol=0.01)
     assert abs(steps[4] - np.log(1.5)) < 0.02
+
+
+MAP = (72, 72)
+MEDIUM = np.log(15.0)
+
+
+def _disc(radius, cells=MAP):
+    yy, xx = np.mgrid[: cells[0], : cells[1]]
+    return (yy - cells[0] / 2 + 0.5) ** 2 + (xx - cells[1] / 2 + 0.5) ** 2 < radius**2
+
+
+def _brain_slabs(radii):
+    """Slabs with one tissue level inside a disc and embedding medium, 15 times darker, around it."""
+    levels, weights = _slab_levels_by_depth(n_slabs=len(radii), cells=MAP)
+    for level, radius in zip(levels, radii, strict=True):
+        level[:, ~_disc(radius)] -= MEDIUM
+    return levels, weights
+
+
+def test_slab_reference_gains_take_the_level_from_the_tissue_not_from_the_medium_around_it():
+    # The same tissue in every slab, in a disc that shrinks towards the end of the brain: the medium
+    # around it holds 45 % of the cells of the first slab and 84 % of the last.
+    radii = [30, 28, 26, 24, 22, 20, 18, 16]
+    levels, weights = _brain_slabs(radii)
+    gains, steps = slab_reference_gains(levels, weights, joined=[False] * (len(radii) - 1))
+    assert np.isnan(steps).all()
+    # Without steps each gain is the level of its slab against the others, and the tissue is the same.
+    np.testing.assert_allclose(gains, 0.0, atol=1e-5)
+
+
+def test_slab_reference_gains_take_the_level_on_the_rim_of_the_tissue():
+    # The tissue fills the map but for a frame of medium. Slabs 2 and 3 hold a core twice as bright
+    # (white matter) on more than half of all their cells, eight cells or more inside the outline.
+    # Their rim is that of the other slabs.
+    levels, weights = _slab_levels_by_depth(n_slabs=6, cells=MAP)
+    for level in levels:
+        level[:, :2] -= MEDIUM
+        level[:, -2:] -= MEDIUM
+        level[:, 2:-2, :2] -= MEDIUM
+        level[:, 2:-2, -2:] -= MEDIUM
+    for s in (2, 3):
+        levels[s][:, 10:-10, 10:-10] += np.log(2.0)
+    gains, _ = slab_reference_gains(levels, weights, joined=[False] * 5)
+    np.testing.assert_allclose(gains, 0.0, atol=1e-5)
+
+
+def test_slab_reference_gains_without_steps_are_the_rim_levels_around_their_median():
+    factors = np.array([1.0, 1.3, 0.8, 1.1, 0.9])
+    levels, weights = _brain_slabs([30] * len(factors))
+    for level, factor in zip(levels, factors, strict=True):
+        level += np.log(factor)
+    gains, _ = slab_reference_gains(levels, weights, joined=[False] * (len(factors) - 1))
+    np.testing.assert_allclose(gains, np.log(factors) - np.median(np.log(factors)), atol=1e-5)
+
+
+def test_slab_reference_gains_weigh_the_rim_level_against_a_step():
+    # Two slabs. On the core and on the medium, three quarters of the cells they share, they are
+    # level: the step is zero. Outside the core the tissue of the second is 0.3 brighter, so its
+    # rim level is 0.3 higher. A level is trusted to 0.2 and a step to 0.03. Least squares of
+    # (d - 0.3)^2 / (2 * 0.2^2) + d^2 / 0.03^2 over the difference d of the two gains:
+    levels, weights = _brain_slabs([30, 30])
+    levels[1][:, _disc(30) & ~_disc(22.5)] += 0.3
+    gains, steps = slab_reference_gains(levels, weights)
+    assert steps[0] == pytest.approx(0.0, abs=1e-6)
+    pull = 1.0 / (2 * 0.2**2)
+    assert gains[1] - gains[0] == pytest.approx(0.3 * pull / (pull + 1.0 / 0.03**2), abs=1e-6)
+
+
+def test_slab_reference_gains_give_no_level_to_a_slab_with_too_little_tissue():
+    # The last slab holds 254 cells of tissue, darker than the others, behind a missing slice.
+    levels, weights = _brain_slabs([30, 30, 30, 30, 9])
+    levels[4] -= 0.4
+    gains, steps = slab_reference_gains(levels, weights, joined=[True, True, True, False])
+    np.testing.assert_allclose(steps[:3], 0.0, atol=1e-6)
+    # It has no level and no step: its gain stays at zero and it does not move the others.
+    np.testing.assert_allclose(gains, 0.0, atol=1e-6)
+
+
+def test_slab_reference_gains_give_no_level_to_a_slab_whose_tissue_is_not_one_group():
+    # The tissue of slab 2 rises by a factor 13.5 across the map: no part of it is a reference.
+    levels, weights = _slab_levels_by_depth(n_slabs=5, cells=(40, 40))
+    levels[2] += np.linspace(0.0, 2.6, 40, dtype=np.float32)[None, None, :]
+    gains, _ = slab_reference_gains(levels, weights, joined=[False] * 4)
+    np.testing.assert_allclose(gains, 0.0, atol=1e-6)
+
+
+def test_slab_reference_gains_follow_the_steps_alone_when_no_slab_has_a_level():
+    # Maps of 64 cells have no rim to take a level from.
+    factors = np.array([1.0, 1.5, 0.7, 1.0, 1.8, 1.1])
+    levels, weights = _slab_levels_by_depth(n_slabs=len(factors), cells=(8, 8))
+    for level, factor in zip(levels, factors, strict=True):
+        level += np.log(factor)
+    gains, steps = slab_reference_gains(levels, weights)
+    np.testing.assert_allclose(steps, np.diff(np.log(factors)), atol=1e-5)
+    np.testing.assert_allclose(gains, np.log(factors) - np.log(factors).mean(), atol=1e-5)
 
 
 def test_slab_depth_trends_bring_a_slab_that_falls_off_faster_to_its_own_curve():

@@ -668,8 +668,20 @@ Three things follow from the same measurement:
   the cells they share (the median around the densest half of the differences:
   where a brain ends the tissue of one slab stops under part of those cells) is
   the step of their gains. The steps are chained into one gain per slab, with
-  the level of each slab as a loose anchor (0.5 in log units), and removed with
-  the trend. No step is measured across a missing slice. Removed before the
+  the level of each slab as an anchor (0.2 in log units), and removed with the
+  trend. The steps decide from one slab to the next; over more than about
+  seven slabs their errors add up and the levels decide. The level of a slab
+  is taken on a rim inside its tissue outline, 2 to 7 cells (160 to 560 µm)
+  from it, which over most of a brain is cortex. The median of all cells is
+  not used: it moves with the share of white matter in the slab and with the
+  embedding medium that passes the tissue threshold (6 to 15 % of the cells,
+  a factor 10 to 20 darker, and most of the cells in the slabs at the ends of
+  a brain). Those cells are left out where the levels of a slab fall into two
+  groups a factor 4 or more apart. A slab with fewer than 300 rim cells, or
+  whose tissue is not one group, has no level and follows its steps. In slabs
+  where the rim is not cortex (cerebellum, brainstem) the level pulls that
+  tissue towards the cortex level by a few percent. No step is measured
+  across a missing slice. Removed before the
   joint, a slab that is brighter as a whole no longer enters the joint as a
   local difference. `bias_slab_gain` measures slab gains again on the stacked
   volume; with this option on it has nothing left to remove and adds steps of

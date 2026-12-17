@@ -13,8 +13,9 @@ that is smooth in XY, so the image inside a plane keeps its detail.
 
 Slab gains come from continuity: the same depth range of two neighbouring
 slabs shows almost the same tissue, so the median difference between them is
-the gain step. A loose pull towards the brain-wide level stops the chained
-steps from drifting. The depth bands are whatever repeats with the slab
+the gain step. A pull towards the brain-wide level stops the chained steps
+from drifting. In the stacking step the level of a slab is taken on a rim
+inside its tissue outline (:func:`slab_reference_gains`). The depth bands are whatever repeats with the slab
 period: the smoothed log intensity minus its running mean over one period.
 
 :func:`local_depth_field` is the depth band at the scale of one cell. It is
@@ -185,11 +186,13 @@ def solve_slab_gains(
     not measured. A step is measured on the same tissue and is trusted to
     ``step_sigma``; the level of a slab also holds its anatomy and is trusted
     to ``anchor_sigma``. The gains are the least-squares solution of the two.
+    A slab without a level follows its steps.
     """
     n_slabs = len(anchors)
     gains = np.zeros(n_slabs, dtype=np.float64)
-    if n_slabs and np.isfinite(anchors).any():
-        reference = float(np.nanmedian(anchors))
+    if n_slabs:
+        # Without a level for any slab the steps still decide, around a mean of zero.
+        reference = float(np.nanmedian(anchors)) if np.isfinite(anchors).any() else 0.0
         system = np.zeros((n_slabs, n_slabs), dtype=np.float64)
         rhs = np.zeros(n_slabs, dtype=np.float64)
         w_anchor = 1.0 / anchor_sigma**2
@@ -213,6 +216,65 @@ def solve_slab_gains(
     return gains
 
 
+def _tissue_cells(values: np.ndarray, min_cells: int, split: float = 4.0, bins: int = 128) -> np.ndarray:
+    """Cells of a slab map that hold tissue.
+
+    Embedding medium around a brain scatters enough to pass the tissue
+    threshold, a factor 10 to 20 below tissue. Where the log levels of a slab
+    fall into two groups (Otsu's threshold) whose means lie a factor ``split``
+    or more apart, the lower group is the medium and is left out. Otherwise
+    every finite cell is tissue.
+    """
+    finite = np.isfinite(values)
+    v = values[finite]
+    if v.size < min_cells or float(v.max()) <= float(v.min()):
+        return finite
+    edges = np.linspace(v.min(), v.max(), bins + 1)
+    hist = np.histogram(v, bins=edges)[0].astype(np.float64)
+    mid = 0.5 * (edges[:-1] + edges[1:])
+    below = np.cumsum(hist)
+    above = below[-1] - below
+    sum_below = np.cumsum(hist * mid)
+    mean_below = sum_below / np.maximum(below, 1)
+    mean_above = (sum_below[-1] - sum_below) / np.maximum(above, 1)
+    cut = int(np.argmax(below * above * (mean_below - mean_above) ** 2))
+    if mean_above[cut] - mean_below[cut] < np.log(split):
+        return finite
+    return finite & (values > edges[cut + 1])
+
+
+def _rim_level(values: np.ndarray, rim: tuple[int, int], min_cells: int, max_spread: float = 1.0) -> float:
+    """Level of the tissue of a slab map on a rim inside its outline, NaN when it cannot be told.
+
+    The rim is the tissue ``rim[0]`` to ``rim[1]`` cells inside the outline of
+    the largest piece of tissue, holes filled; the edge of the map counts as
+    outline. Over most of a brain that is cortex, the same kind of tissue from
+    slab to slab, where the median of a whole slab moves with the share of
+    white matter and of embedding medium in it. The level is the median around
+    the densest half of the rim cells.
+
+    No level is given for a slab with fewer than ``min_cells`` tissue cells or
+    rim cells, or whose tissue cells spread over more than ``max_spread``
+    (interquartile range of the log levels): the cells of such a slab are not
+    one group, and no rim of it is a reference.
+    """
+    tissue = _tissue_cells(values, min_cells)
+    if int(tissue.sum()) < min_cells:
+        return float("nan")
+    q75, q25 = np.percentile(values[tissue], [75, 25])
+    if q75 - q25 > max_spread:
+        return float("nan")
+    labels, n_pieces = ndi.label(ndi.binary_fill_holes(tissue))
+    if n_pieces == 0:
+        return float("nan")
+    largest = labels == 1 + int(np.argmax(np.bincount(labels.ravel())[1:]))
+    depth = ndi.distance_transform_edt(np.pad(largest, 1))[1:-1, 1:-1]
+    on_rim = tissue & (depth >= rim[0]) & (depth < rim[1])
+    if int(on_rim.sum()) < min_cells:
+        return float("nan")
+    return _dense_median(values[on_rim])
+
+
 def slab_reference_gains(
     levels: list[np.ndarray],
     weights: list[np.ndarray],
@@ -221,7 +283,9 @@ def slab_reference_gains(
     min_weight: float = 0.9,
     min_cells: int = 30,
     step_sigma: float = 0.03,
-    anchor_sigma: float = 0.5,
+    anchor_sigma: float = 0.2,
+    rim: tuple[int, int] = (2, 7),
+    min_rim_cells: int = 300,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Log gain of every slab, measured on the slabs before they are joined.
 
@@ -238,10 +302,16 @@ def slab_reference_gains(
     slab that is brighter as a whole is otherwise blended into its neighbour
     as if the difference were local.
 
-    The steps decide here. The level of a slab is only a loose anchor
-    (``anchor_sigma``): towards the ends of a brain the slabs hold other
-    tissue and less of it, and a level pulled to that of the whole brain
-    leaves a step at every joint on the way.
+    The steps decide from one slab to the next. Over many slabs their errors
+    add up, and the level of each slab holds the chain (``anchor_sigma``): with
+    the defaults it decides over stretches of more than about seven slabs.
+    That level is taken on a rim inside the tissue outline of the slab
+    (:func:`_rim_level`), not on all of its cells. The median of all cells
+    moves with what the slab holds: 6 to 15 % of the cells that pass the tissue
+    threshold are embedding medium, a factor 10 to 20 darker, up to three
+    quarters of them in the slabs at the ends of a brain, and the share of
+    white matter changes along the brain. A slab without such a rim has no
+    level and follows its steps.
 
     Parameters
     ----------
@@ -255,9 +325,14 @@ def slab_reference_gains(
     min_weight
         A cell counts when at least this fraction of it is tissue.
     min_cells
-        A slab or a joint is measured only on at least this many cells.
+        A joint is measured only on at least this many cells.
     step_sigma, anchor_sigma
         See :func:`solve_slab_gains`.
+    rim
+        Cells ``[inner, outer)`` from the tissue outline on which the level of
+        a slab is taken: 160 to 560 um for cells of 8 pixels at 10 um.
+    min_rim_cells
+        A slab has a level only with at least this many tissue cells and rim cells.
 
     Returns
     -------
@@ -274,11 +349,7 @@ def slab_reference_gains(
         mean = np.where(finite, np.exp(np.where(finite, part, 0.0)), 0.0).sum(axis=0) / np.maximum(count, 1)
         ok = (weight > min_weight) & (count * 2 >= max(1, part.shape[0])) & (mean > 0)
         maps.append(np.where(ok, np.log(np.maximum(mean, _MIN_VALUE)), np.nan))
-    anchors = np.full(n_slabs, np.nan)
-    for s in range(n_slabs):
-        ok = np.isfinite(maps[s])
-        if int(ok.sum()) >= min_cells:
-            anchors[s] = float(np.median(maps[s][ok]))
+    anchors = np.array([_rim_level(values, rim, min_rim_cells) for values in maps], dtype=np.float64)
     steps = np.full(max(0, n_slabs - 1), np.nan)
     for s in range(n_slabs - 1):
         if joined is not None and not joined[s]:
