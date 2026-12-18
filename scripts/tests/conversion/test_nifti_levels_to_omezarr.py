@@ -49,6 +49,8 @@ def test_levels_keep_their_voxels_and_the_place_their_affines_give(script_runner
             "average",
             "--metadata",
             tmp_path / "about.json",
+            "--type",
+            "rendered at each size",
             "--zipstore",
         ]
     )
@@ -56,6 +58,7 @@ def test_levels_keep_their_voxels_and_the_place_their_affines_give(script_runner
 
     multiscales = _multiscales(folder)
     assert multiscales["name"] == "average"
+    assert multiscales["type"] == "rendered at each size"
     assert [axis["name"] for axis in multiscales["coordinateSystems"][0]["axes"]] == ["z", "y", "x"]
     assert multiscales["datasets"][0]["coordinateTransformations"] == [
         {"type": "scale", "scale": [0.01, 0.01, 0.01], "input": {"path": "0"}, "output": {"name": "intrinsic"}}

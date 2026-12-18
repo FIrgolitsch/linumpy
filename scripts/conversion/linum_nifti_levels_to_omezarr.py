@@ -70,6 +70,12 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--name", default="/", help="Name of the image in the metadata [%(default)s]")
     p.add_argument("--metadata", type=Path, help="JSON file with a free description to store with the pyramid")
     p.add_argument("--image_label", type=Path, help="JSON file with the image-label entry of a label volume")
+    p.add_argument(
+        "--type",
+        dest="downscaling",
+        help="How the coarse levels were made, stored as the type of the pyramid\n"
+        "(for instance: gaussian). Not stored when not given.",
+    )
     p.add_argument("--chunk_size", type=int, default=128, help="Chunk size in voxels [%(default)s]")
     p.add_argument(
         "--zipstore",
@@ -108,6 +114,7 @@ def main() -> None:
             name=args.name,
             metadata=metadata,
             image_label=_json(args.image_label),
+            downscaling=args.downscaling,
             overwrite=args.overwrite,
         )
         print(f"Wrote {len(levels)} levels to {args.output}")

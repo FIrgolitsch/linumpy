@@ -533,11 +533,13 @@ def test_given_levels_are_stored_unchanged_with_the_translation_given_for_each(t
         name="annotation",
         metadata={"levels": ["Allen 10", "Allen 25", "Allen 50"]},
         image_label={"colors": [{"label-value": 1, "rgba": [0, 0, 255, 255]}]},
+        downscaling="rendered at each size",
     )
 
     ome = json.loads((folder / "zarr.json").read_text())["attributes"]["ome"]
     multiscales = ome["multiscales"][0]
     assert ome["version"] == "0.6"
+    assert multiscales["type"] == "rendered at each size"
     assert ome["image-label"] == {"colors": [{"label-value": 1, "rgba": [0, 0, 255, 255]}]}
     assert multiscales["name"] == "annotation"
     assert multiscales["metadata"] == {"levels": ["Allen 10", "Allen 25", "Allen 50"]}
@@ -558,6 +560,8 @@ def test_given_levels_are_stored_unchanged_with_the_translation_given_for_each(t
 
 
 def test_given_levels_must_match_in_number_type_and_dimensions(tmp_path: Path) -> None:
+    import json
+
     from linumpy.io.zarr import write_omezarr_levels
 
     fine, coarse = np.zeros((8, 8, 8), dtype=np.uint8), np.zeros((4, 4, 4), dtype=np.uint8)
@@ -574,6 +578,8 @@ def test_given_levels_must_match_in_number_type_and_dimensions(tmp_path: Path) -
     assert not (tmp_path / "a.ome.zarr").exists()
 
     write_omezarr_levels(tmp_path / "a.ome.zarr", [fine, coarse], scales, zeros)
+    stored = json.loads((tmp_path / "a.ome.zarr" / "zarr.json").read_text())["attributes"]["ome"]["multiscales"][0]
+    assert "type" not in stored  # no description given, none stored
     with pytest.raises(FileExistsError):
         write_omezarr_levels(tmp_path / "a.ome.zarr", [fine, coarse], scales, zeros)
 

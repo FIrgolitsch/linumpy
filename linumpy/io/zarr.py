@@ -117,6 +117,7 @@ def build_multiscales(
     metadata: dict,
     name: str = "/",
     translations: Sequence[Sequence[float]] | None = None,
+    downscaling: str | None = None,
 ) -> dict:
     """Return the OME-Zarr 0.6 ``multiscales`` entry of a pyramid.
 
@@ -145,6 +146,10 @@ def build_multiscales(
     :param translations: Position of the centre of the first voxel of each
         level in the coordinate system, one value per axis; default: the
         levels share their outer edge.
+    :type downscaling: str
+    :param downscaling: How the coarse levels were made, stored as the
+        ``type`` of the entry ("gaussian", or a free description); default:
+        no ``type``.
     :return multiscales: The entry to store in ``ome.multiscales``.
     """
     if len(paths) != len(scales) or not paths:
@@ -175,12 +180,15 @@ def build_multiscales(
         else:
             transform = {"type": "scale", "scale": scale, **ends}
         datasets.append({"path": path, "coordinateTransformations": [transform]})
-    return {
+    multiscales = {
         "name": name,
         "coordinateSystems": [{"name": COORDINATE_SYSTEM, "axes": axes}],
         "datasets": datasets,
         "metadata": metadata,
     }
+    if downscaling:
+        multiscales["type"] = downscaling
+    return multiscales
 
 
 def write_multiscales_metadata(
@@ -191,6 +199,7 @@ def write_multiscales_metadata(
     metadata: dict,
     name: str = "/",
     translations: Sequence[Sequence[float]] | None = None,
+    downscaling: str | None = None,
 ) -> None:
     """Describe the pyramid of *group* in OME-Zarr 0.6 (see :func:`build_multiscales`).
 
@@ -199,7 +208,9 @@ def write_multiscales_metadata(
     attrs: dict[str, Any] = dict(group.attrs.asdict())
     ome: dict[str, Any] = dict(attrs.get("ome") or {})
     ome["version"] = NGFF_VERSION
-    ome["multiscales"] = [build_multiscales(paths, scales, axes, metadata, name=name, translations=translations)]
+    ome["multiscales"] = [
+        build_multiscales(paths, scales, axes, metadata, name=name, translations=translations, downscaling=downscaling)
+    ]
     group.attrs.update({"ome": ome})
 
 
@@ -214,6 +225,7 @@ def write_omezarr_levels(
     name: str = "/",
     metadata: dict | None = None,
     image_label: dict | None = None,
+    downscaling: str | None = None,
     overwrite: bool = False,
 ) -> zarr.Group:
     """Write ready-made pyramid levels as one OME-Zarr 0.6 folder store.
@@ -301,6 +313,7 @@ def write_omezarr_levels(
         described,
         name=name,
         translations=[shift + [float(v) for v in translation] for translation in translations],
+        downscaling=downscaling,
     )
     if image_label is not None:
         attrs: dict[str, Any] = dict(group.attrs.asdict())
