@@ -31,10 +31,14 @@ def load_shifts_csv(shifts_path: Path) -> tuple[dict, list]:
     all_ids = sorted(set(df["fixed_id"].tolist() + df["moving_id"].tolist()))
 
     shift_lookup = {}
-    for _, row in df.iterrows():
-        fixed_id = int(row["fixed_id"])
-        moving_id = int(row["moving_id"])
-        shift_lookup[fixed_id, moving_id] = (row["x_shift_mm"], row["y_shift_mm"])
+    for fixed, moving, x_mm, y_mm in zip(
+        df["fixed_id"].tolist(),
+        df["moving_id"].tolist(),
+        df["x_shift_mm"].tolist(),
+        df["y_shift_mm"].tolist(),
+        strict=True,
+    ):
+        shift_lookup[int(fixed), int(moving)] = (x_mm, y_mm)
 
     cumsum = {all_ids[0]: (0.0, 0.0)}
     for i in range(len(all_ids) - 1):
@@ -81,16 +85,16 @@ def build_cumulative_shifts(
         Mapping from slice_id to (cumulative_dx_px, cumulative_dy_px).
     """
     shift_lookup = {}
-    for _, row in shifts_df.iterrows():
-        fixed_id = int(row["fixed_id"])
-        moving_id = int(row["moving_id"])
-        shift_lookup[fixed_id, moving_id] = (row["x_shift_mm"], row["y_shift_mm"])
+    for fixed, moving, x_mm, y_mm in zip(
+        shifts_df["fixed_id"].tolist(),
+        shifts_df["moving_id"].tolist(),
+        shifts_df["x_shift_mm"].tolist(),
+        shifts_df["y_shift_mm"].tolist(),
+        strict=True,
+    ):
+        shift_lookup[int(fixed), int(moving)] = (x_mm, y_mm)
 
-    all_slice_ids = set()
-    for _, row in shifts_df.iterrows():
-        all_slice_ids.add(int(row["fixed_id"]))
-        all_slice_ids.add(int(row["moving_id"]))
-    all_slice_ids = sorted(all_slice_ids)
+    all_slice_ids = sorted({int(v) for v in shifts_df["fixed_id"].tolist() + shifts_df["moving_id"].tolist()})
 
     cumsum_all = {all_slice_ids[0]: (0.0, 0.0)}
     for i in range(len(all_slice_ids) - 1):

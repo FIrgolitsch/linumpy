@@ -265,12 +265,13 @@ def _stamp_slice_config(
     """
     corrected = set(spike_indices) | set(tile_indices)
     updates: dict[str, dict[str, object]] = {}
-    for idx, row in shifts_after.iterrows():
-        sid = slice_config_io.normalize_slice_id(int(row["moving_id"]))
-        reliable = int(row["reliable"]) if "reliable" in row else 1
+    moving_ids = shifts_after["moving_id"].tolist()
+    reliable_flags = shifts_after["reliable"].tolist() if "reliable" in shifts_after.columns else [1] * len(moving_ids)
+    for idx, moving_id, reliable in zip(shifts_after.index.tolist(), moving_ids, reliable_flags, strict=True):
+        sid = slice_config_io.normalize_slice_id(int(moving_id))
         updates[sid] = {
             "rehomed": idx in corrected,
-            "rehoming_reliable": reliable,
+            "rehoming_reliable": int(reliable),
         }
     slice_config_io.stamp_many(path_in, path_out, updates)
     print(f"Slice-config updates written to {path_out}")
@@ -356,9 +357,10 @@ def main() -> None:
     shifts_after["reliable"] = (shift_mag_after <= args.max_shift_mm).astype(int)
     n_unreliable = int((shifts_after["reliable"] == 0).sum())
     if n_unreliable > 0:
+        unreliable = shifts_after[shifts_after["reliable"] == 0]
         unreliable_ids = [
-            f"{int(row['fixed_id'])}→{int(row['moving_id'])}"
-            for _, row in shifts_after[shifts_after["reliable"] == 0].iterrows()
+            f"{int(fixed)}→{int(moving)}"
+            for fixed, moving in zip(unreliable["fixed_id"].tolist(), unreliable["moving_id"].tolist(), strict=True)
         ]
         print(f"Flagged {n_unreliable} transition(s) as unreliable (reliable=0): {', '.join(unreliable_ids)}")
     else:

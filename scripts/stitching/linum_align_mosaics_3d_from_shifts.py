@@ -521,10 +521,7 @@ def main() -> None:
     print(f"Original total drift (all slices): ({orig_cumsum_x.iloc[-1]:.3f}, {orig_cumsum_y.iloc[-1]:.3f}) mm")
 
     # Validate that shifts file contains required slices
-    shifts_slice_ids = set()
-    for _, row in shifts_df.iterrows():
-        shifts_slice_ids.add(int(row["fixed_id"]))
-        shifts_slice_ids.add(int(row["moving_id"]))
+    shifts_slice_ids = {int(v) for v in shifts_df["fixed_id"].tolist() + shifts_df["moving_id"].tolist()}
 
     missing_in_shifts = set(selected_slice_ids) - shifts_slice_ids
     if missing_in_shifts:

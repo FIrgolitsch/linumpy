@@ -68,13 +68,13 @@ def detect_slice_gaps(df: pd.DataFrame) -> list[dict]:
     Returns a list of dicts with keys 'fixed_id', 'moving_id', 'n_missing'.
     """
     gaps = []
-    for _, row in df.iterrows():
-        skip = int(row["moving_id"]) - int(row["fixed_id"]) - 1
+    for fixed_id, moving_id in zip(df["fixed_id"].tolist(), df["moving_id"].tolist(), strict=True):
+        skip = int(moving_id) - int(fixed_id) - 1
         if skip > 0:
             gaps.append(
                 {
-                    "fixed_id": int(row["fixed_id"]),
-                    "moving_id": int(row["moving_id"]),
+                    "fixed_id": int(fixed_id),
+                    "moving_id": int(moving_id),
                     "n_missing": skip,
                 }
             )

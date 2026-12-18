@@ -187,24 +187,27 @@ dev = [
     "pytest-cov>=4.0.0",
     "pytest-console-scripts",
     "pre-commit>=4.5.1",
-    "pandas-stubs~=2.3.3",
+    "pandas-stubs~=3.1.2",
     "scipy-stubs>=1.17.1.4",
     "networkx-stubs>=0.0.1",
 ]
 
 [tool.uv]
-# BaSiCPy dependency hardening (INFRA-04,):
-# - basicpy>=2.0.0,<2.1 and torch>=2.12.0,<2.13 are CI-validated ranges (see uv.lock).
-# - basicpy 2.0.0 declares scipy<1.13, which transitively caps numpy at 1.x.
-# - override-dependencies lifts that ceiling so uv resolves modern numpy/scipy
-#   (currently numpy 2.5.x, scipy 1.18.x) that work at runtime in our bias/illumination paths.
-# - linum-basic is sourced from the upstream-staging branch of Frans's fork ; uv.lock pins the rev.
+# BaSiCPy is the second illumination backend (fix_illum_backend = 'basicpy'); the pipeline's
+# default is linum-basic. BaSiCPy 2.0.0 and what it needs hold the resolver back in three places:
+# - basicpy declares scipy<1.13, which caps numpy at 1.x. The override lifts both.
+# - hyperactive 4.8.0, which basicpy imports for its autotune, declares pandas<3.0.0. The override
+#   lifts it; linumpy never calls the autotune.
+# - torch comes in through basicpy. The constraint names the lowest release the illumination fit
+#   was compared on.
+# linum-basic comes from the upstream-staging branch of the fork; uv.lock pins the commit.
 constraint-dependencies = [
-    "torch>=2.12.0,<2.13",
+    "torch>=2.16.0",
 ]
 override-dependencies = [
     "scipy",
     "numpy",
+    "pandas>=3.1.2",
 ]
 
 [tool.uv.sources]
