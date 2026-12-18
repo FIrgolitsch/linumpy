@@ -116,8 +116,9 @@ def build_multiscales(
     axes: list,
     metadata: dict,
     name: str = "/",
+    translations: Sequence[Sequence[float]] | None = None,
 ) -> dict:
-    """Return the OME-Zarr 0.6 ``multiscales`` entry of a pyramid whose levels share their outer edge.
+    """Return the OME-Zarr 0.6 ``multiscales`` entry of a pyramid.
 
     Every level maps into one coordinate system (``intrinsic``): the first
     level by a ``scale``, a coarser level by a ``sequence`` of a ``scale`` and
@@ -125,7 +126,10 @@ def build_multiscales(
     that start at the outer edge of the volume, so the centre of coarse voxel
     0 lies ``(v - v0) / 2`` from the centre of voxel 0 of level 0 on every
     space axis (``v``, ``v0``: voxel sizes of the level and of level 0).
-    This is the translation the specification asks for after binning.
+    This is the translation the specification asks for after binning, and the
+    one used when *translations* is not given. Levels that were not made from
+    level 0 this way (each rendered on its own grid, for instance) need their
+    own *translations*.
 
     :type paths: list of str
     :param paths: Path of the array of each level in the group, level 0 first.
@@ -137,19 +141,32 @@ def build_multiscales(
     :param metadata: How the levels were made (``method``, ``version``, ``args``).
     :type name: str
     :param name: Name of the multiscale image.
+    :type translations: list of list of float
+    :param translations: Position of the centre of the first voxel of each
+        level in the coordinate system, one value per axis; default: the
+        levels share their outer edge.
     :return multiscales: The entry to store in ``ome.multiscales``.
     """
     if len(paths) != len(scales) or not paths:
         raise ValueError(f"Expected one voxel size per level, got {len(paths)} levels and {len(scales)} voxel sizes.")
+    if translations is not None and len(translations) != len(paths):
+        raise ValueError(f"Expected one translation per level, got {len(paths)} levels and {len(translations)} translations.")
     is_space = [axis.get("type") == "space" for axis in axes]
     base = [float(v) for v in scales[0]]
     datasets = []
-    for path, level_scale in zip(paths, scales, strict=True):
+    for level, (path, level_scale) in enumerate(zip(paths, scales, strict=True)):
         scale = [float(v) for v in level_scale]
         if len(scale) != len(axes):
             raise ValueError(f"Level {path} has {len(scale)} voxel sizes for {len(axes)} axes.")
-        # Rounded to 1e-12 of the unit, so that (0.025 - 0.01) / 2 reads 0.0075.
-        translation = [round((v - v0) / 2, 12) if space else 0.0 for v, v0, space in zip(scale, base, is_space, strict=True)]
+        if translations is None:
+            # Rounded to 1e-12 of the unit, so that (0.025 - 0.01) / 2 reads 0.0075.
+            translation = [
+                round((v - v0) / 2, 12) if space else 0.0 for v, v0, space in zip(scale, base, is_space, strict=True)
+            ]
+        else:
+            translation = [float(v) for v in translations[level]]
+            if len(translation) != len(axes):
+                raise ValueError(f"Level {path} has {len(translation)} translation values for {len(axes)} axes.")
         ends = {"input": {"path": path}, "output": {"name": COORDINATE_SYSTEM}}
         transform: dict[str, Any]
         if any(translation):
@@ -172,6 +189,8 @@ def write_multiscales_metadata(
     scales: Sequence[Sequence[float]],
     axes: list,
     metadata: dict,
+    name: str = "/",
+    translations: Sequence[Sequence[float]] | None = None,
 ) -> None:
     """Describe the pyramid of *group* in OME-Zarr 0.6 (see :func:`build_multiscales`).
 
@@ -180,8 +199,113 @@ def write_multiscales_metadata(
     attrs: dict[str, Any] = dict(group.attrs.asdict())
     ome: dict[str, Any] = dict(attrs.get("ome") or {})
     ome["version"] = NGFF_VERSION
-    ome["multiscales"] = [build_multiscales(paths, scales, axes, metadata)]
+    ome["multiscales"] = [build_multiscales(paths, scales, axes, metadata, name=name, translations=translations)]
     group.attrs.update({"ome": ome})
+
+
+def write_omezarr_levels(
+    store_path: Path | str,
+    levels: Sequence[Any],
+    scales: Sequence[Sequence[float]],
+    translations: Sequence[Sequence[float]],
+    *,
+    chunks: Sequence[int] = (128, 128, 128),
+    unit: str = "millimeter",
+    name: str = "/",
+    metadata: dict | None = None,
+    image_label: dict | None = None,
+    overwrite: bool = False,
+) -> zarr.Group:
+    """Write ready-made pyramid levels as one OME-Zarr 0.6 folder store.
+
+    Nothing is resampled and nothing is derived: every level is stored as it
+    is given, with the voxel size and the translation given for it. Use this
+    for levels that were each rendered on their own grid, where the
+    translation is not the ``(v - v0) / 2`` of levels that share their outer
+    edge. Pack the folder with :func:`pack_zipstore` afterwards.
+
+    :type store_path: str or Path
+    :param store_path: The folder store to write.
+    :type levels: list of arrays
+    :param levels: The levels, finest first: all ``(z, y, x)`` or all
+        ``(c, z, y, x)``, of one data type. Anything that can be indexed like
+        an array; a level is read one block along its first axis at a time.
+    :type scales: list of 3 float
+    :param scales: Voxel size ``(z, y, x)`` of each level in *unit*.
+    :type translations: list of 3 float
+    :param translations: Position ``(z, y, x)`` of the centre of the first
+        voxel of each level in *unit*, against the first voxel of level 0
+        (zeros for level 0).
+    :type chunks: tuple of 3 int
+    :param chunks: Chunk size ``(z, y, x)``; a channel is never split over a chunk.
+    :type unit: str
+    :param unit: Unit of the space axes.
+    :type name: str
+    :param name: Name of the multiscale image.
+    :type metadata: dict
+    :param metadata: Free description of how the levels were made.
+    :type image_label: dict
+    :param image_label: For a label volume, the ``image-label`` entry (colours, properties).
+    :type overwrite: bool
+    :param overwrite: Replace an existing folder; by default an existing folder is an error.
+    :return group: The group of the written store.
+    """
+    if not levels or not (len(levels) == len(scales) == len(translations)):
+        raise ValueError(
+            f"Expected a voxel size and a translation per level: {len(levels)} levels, "
+            f"{len(scales)} voxel sizes, {len(translations)} translations."
+        )
+    ndim = len(levels[0].shape)
+    if ndim not in (3, 4) or any(len(level.shape) != ndim for level in levels):
+        raise ValueError("The levels must all be (z, y, x) or all be (c, z, y, x).")
+    dtype = np.dtype(levels[0].dtype)
+    if any(np.dtype(level.dtype) != dtype for level in levels):
+        raise ValueError("The levels must have one data type.")
+    if any(len(values) != 3 for values in [*scales, *translations]):
+        raise ValueError("A voxel size and a translation have three values: z, y, x.")
+
+    has_channels = ndim == 4
+    axes = generate_axes_dict(ndim, unit=unit)
+    if has_channels:
+        # A channel is a category, not a position: no interpolation along this axis.
+        axes[0] = {**axes[0], "discrete": True}
+    lead = [1.0] if has_channels else []
+    shift = [0.0] if has_channels else []
+
+    create_directory(Path(store_path), overwrite)
+    group = zarr.open_group(str(store_path), mode="w", zarr_format=3)
+    paths = []
+    for index, level in enumerate(levels):
+        shape = tuple(int(v) for v in level.shape)
+        level_chunks = tuple(min(int(c), n) for c, n in zip(([1] if has_channels else []) + list(chunks), shape, strict=True))
+        array = group.create_array(
+            str(index),
+            shape=shape,
+            dtype=dtype,
+            chunks=level_chunks,
+            fill_value=np.nan if dtype.kind == "f" else 0,
+            dimension_names=[axis["name"] for axis in axes],
+        )
+        # One channel, or a slab of whole chunks along z, at a time: a 10 um level does not have to fit in memory.
+        step = 1 if has_channels else max(1, (1 << 28) // max(1, shape[1] * shape[2]) // level_chunks[0]) * level_chunks[0]
+        for start in range(0, shape[0], step):
+            array[start : start + step] = np.asarray(level[start : start + step], dtype=dtype)
+        paths.append(str(index))
+
+    described = metadata if metadata is not None else {"method": "linumpy.io.zarr.write_omezarr_levels"}
+    write_multiscales_metadata(
+        group,
+        paths,
+        [lead + [float(v) for v in scale] for scale in scales],
+        axes,
+        described,
+        name=name,
+        translations=[shift + [float(v) for v in translation] for translation in translations],
+    )
+    if image_label is not None:
+        attrs: dict[str, Any] = dict(group.attrs.asdict())
+        group.attrs.update({"ome": {**attrs["ome"], "image-label": image_label}})
+    return group
 
 
 def _level_transforms(dataset: dict) -> list[dict]:

@@ -510,3 +510,69 @@ def test_packing_leaves_out_hidden_files_of_the_folder(tmp_path: Path) -> None:
     again = pack_zipstore(folder, tmp_path / "again.ome.zarr.zip")
     with zipfile.ZipFile(again) as packed, zipfile.ZipFile(archive) as first:
         assert packed.namelist() == first.namelist()
+
+
+def test_given_levels_are_stored_unchanged_with_the_translation_given_for_each(tmp_path: Path) -> None:
+    """Levels on grids of their own: the translation is what the caller states, not (v - v0) / 2."""
+    import json
+
+    from linumpy.io.zarr import pack_zipstore, read_omezarr_origins, read_omezarr_resolutions, write_omezarr_levels
+
+    rng = np.random.default_rng(0)
+    levels = [rng.integers(0, 2**32 - 1, shape, dtype=np.uint32) for shape in ((40, 30, 20), (16, 12, 8), (8, 6, 4))]
+    scales = [[0.01] * 3, [0.025] * 3, [0.05] * 3]
+    translations = [[0.0, 0.0, 0.0], [0.015, 0.015, 0.0], [0.04, 0.04, 0.0]]
+    folder = tmp_path / "labels.ome.zarr"
+
+    write_omezarr_levels(
+        folder,
+        levels,
+        scales,
+        translations,
+        chunks=(16, 16, 16),
+        name="annotation",
+        metadata={"levels": ["Allen 10", "Allen 25", "Allen 50"]},
+        image_label={"colors": [{"label-value": 1, "rgba": [0, 0, 255, 255]}]},
+    )
+
+    ome = json.loads((folder / "zarr.json").read_text())["attributes"]["ome"]
+    multiscales = ome["multiscales"][0]
+    assert ome["version"] == "0.6"
+    assert ome["image-label"] == {"colors": [{"label-value": 1, "rgba": [0, 0, 255, 255]}]}
+    assert multiscales["name"] == "annotation"
+    assert multiscales["metadata"] == {"levels": ["Allen 10", "Allen 25", "Allen 50"]}
+    assert [dataset["path"] for dataset in multiscales["datasets"]] == ["0", "1", "2"]
+    assert multiscales["datasets"][0]["coordinateTransformations"][0]["type"] == "scale"
+    assert multiscales["datasets"][2]["coordinateTransformations"][0]["transformations"][1] == {
+        "type": "translation",
+        "translation": [0.04, 0.04, 0.0],
+    }
+
+    archive = pack_zipstore(folder)
+    assert read_omezarr_resolutions(archive) == scales
+    assert read_omezarr_origins(archive) == translations
+    for index, level in enumerate(levels):
+        stored = read_omezarr(archive, level=index)[0]
+        assert stored.dtype == np.uint32
+        np.testing.assert_array_equal(np.asarray(stored[:]), level)
+
+
+def test_given_levels_must_match_in_number_type_and_dimensions(tmp_path: Path) -> None:
+    from linumpy.io.zarr import write_omezarr_levels
+
+    fine, coarse = np.zeros((8, 8, 8), dtype=np.uint8), np.zeros((4, 4, 4), dtype=np.uint8)
+    scales, zeros = [[0.01] * 3, [0.02] * 3], [[0.0] * 3, [0.005] * 3]
+
+    with pytest.raises(ValueError, match="per level"):
+        write_omezarr_levels(tmp_path / "a.ome.zarr", [fine, coarse], scales, zeros[:1])
+    with pytest.raises(ValueError, match="one data type"):
+        write_omezarr_levels(tmp_path / "a.ome.zarr", [fine, coarse.astype(np.float32)], scales, zeros)
+    with pytest.raises(ValueError, match=r"\(c, z, y, x\)"):
+        write_omezarr_levels(tmp_path / "a.ome.zarr", [fine, coarse[None]], scales, zeros)
+    with pytest.raises(ValueError, match="three values"):
+        write_omezarr_levels(tmp_path / "a.ome.zarr", [fine, coarse], [[1.0, 0.01, 0.01, 0.01], [0.02] * 3], zeros)
+    assert not (tmp_path / "a.ome.zarr").exists()
+
+    write_omezarr_levels(tmp_path / "a.ome.zarr", [fine, coarse], scales, zeros)
+    with pytest.raises(FileExistsError):
+        write_omezarr_levels(tmp_path / "a.ome.zarr", [fine, coarse], scales, zeros)

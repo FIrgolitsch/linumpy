@@ -153,6 +153,7 @@ docs = [
 "linum-interpolate-missing-slice" = "scripts.stacking.linum_interpolate_missing_slice:main"
 "linum-merge-slices-into-folders" = "scripts.mosaic.linum_merge_slices_into_folders:main"
 "linum-n4-gpu-visual-compare" = "scripts.diagnostics.linum_n4_gpu_visual_compare:main"
+"linum-nifti-levels-to-omezarr" = "scripts.conversion.linum_nifti_levels_to_omezarr:main"
 "linum-normalize-intensities-per-slice" = "scripts.illumination.linum_normalize_intensities_per_slice:main"
 "linum-pack-zarr-zipstore" = "scripts.conversion.linum_pack_zarr_zipstore:main"
 "linum-pool-beam-profiles" = "scripts.attenuation.linum_pool_beam_profiles:main"
