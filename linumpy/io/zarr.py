@@ -1056,6 +1056,18 @@ class OmeZarrWriter:
         write_multiscales_metadata(self.root, paths, scales, self.axes, metadata)
 
 
+def _as_dtype(volume: np.ndarray, dtype: Any) -> np.ndarray:
+    """Return a resampled float32 *volume* in *dtype*: integers rounded and kept inside the range of the type."""
+    dtype = np.dtype(dtype)
+    if dtype.kind == "f":
+        return volume.astype(dtype, copy=False)
+    if dtype.kind == "b":
+        return volume >= 0.5
+    limits = np.iinfo(dtype.name)
+    # In float64: float32 cannot hold the top of a 32-bit range.
+    return np.clip(np.rint(volume.astype(np.float64)), limits.min, limits.max).astype(dtype)
+
+
 class AnalysisOmeZarrWriter(OmeZarrWriter):
     """
     OmeZarrWriter subclass that supports custom analysis-friendly resolution pyramids.
@@ -1120,8 +1132,8 @@ class AnalysisOmeZarrWriter(OmeZarrWriter):
             from linumpy.gpu import GPU_AVAILABLE
 
             use_gpu = GPU_AVAILABLE
-        if len(self.shape) != 3 or not np.issubdtype(self.zarray.dtype, np.floating):
-            # Not a floating-point ZYX volume: resized chunk by chunk as before.
+        if len(self.shape) not in (3, 4):
+            # Neither a ZYX nor a CZYX volume: resized chunk by chunk as before.
             for path, shape, _factors in lower_levels:
                 self._downsample_to_resolution(self.root, "0", path, shape)
             return
@@ -1129,28 +1141,36 @@ class AnalysisOmeZarrWriter(OmeZarrWriter):
         from linumpy.io.pyramid import downsample_antialiased
 
         base = source if source is not None else self.root["0"]
-        shapes = [shape for _path, shape, _factors in lower_levels]
-        factors = [level_factors for _path, _shape, level_factors in lower_levels]
-        volumes = None
-        if use_gpu:
-            try:
-                volumes = downsample_antialiased(base, shapes, use_gpu=True, factors=factors)
-            except Exception:
-                # Nothing is on disk yet, so the same products can run in NumPy.
-                logging.getLogger(__name__).warning("Pyramid on the GPU failed, using NumPy", exc_info=True)
-        if volumes is None:
-            volumes = downsample_antialiased(base, shapes, use_gpu=False, factors=factors)
-        for (path, shape, _factors), volume in zip(lower_levels, volumes, strict=True):
-            level = self.root.require_array(
+        dtype = self.zarray.dtype
+        levels = [
+            self.root.require_array(
                 path,
                 shape=tuple(int(v) for v in shape),
                 exact=True,
                 chunks=tuple(min(int(c), int(s)) for c, s in zip(self.zarray.chunks, shape, strict=True)),
-                dtype=self.zarray.dtype,
+                dtype=dtype,
                 chunk_key_encoding=self.fmt.chunk_key_encoding,
                 dimension_names=[axis["name"] for axis in self.axes],
             )
-            level[:] = volume
+            for path, shape, _factors in lower_levels
+        ]
+        shapes = [shape[-3:] for _path, shape, _factors in lower_levels]
+        factors = [level_factors for _path, _shape, level_factors in lower_levels]
+        # A CZYX volume is resized one channel at a time: the channels are not mixed.
+        channels: list[Any] = [None] if len(self.shape) == 3 else list(range(self.shape[0]))
+        for channel in channels:
+            volume_in = base if channel is None else base[channel]
+            volumes = None
+            if use_gpu:
+                try:
+                    volumes = downsample_antialiased(volume_in, shapes, use_gpu=True, factors=factors)
+                except Exception:
+                    # Nothing of this channel is on disk yet, so the same products can run in NumPy.
+                    logging.getLogger(__name__).warning("Pyramid on the GPU failed, using NumPy", exc_info=True)
+            if volumes is None:
+                volumes = downsample_antialiased(volume_in, shapes, use_gpu=False, factors=factors)
+            for level, volume in zip(levels, volumes, strict=True):
+                level[... if channel is None else channel] = _as_dtype(volume, dtype)
 
     def finalize(
         self,
@@ -1169,7 +1189,9 @@ class AnalysisOmeZarrWriter(OmeZarrWriter):
         ----------
         res : list of float
             Base resolution in mm (e.g., [0.01, 0.01, 0.01] for 10 µm isotropic,
-            or [0.0015, 0.01, 0.01] for anisotropic z=1.5µm, xy=10µm)
+            or [0.0015, 0.01, 0.01] for anisotropic z=1.5µm, xy=10µm). For a
+            CZYX volume: the resolution of z, y, x (a fourth, leading value
+            for the channel axis is ignored).
         target_resolutions_um : list of float, optional
             Target resolutions in microns (default: [10, 25, 50, 100]).
             Ignored if n_levels is specified.
@@ -1187,9 +1209,11 @@ class AnalysisOmeZarrWriter(OmeZarrWriter):
             ``None`` (default) uses the GPU when one is available; NumPy gives
             the same levels to rounding. The levels are made in one pass over
             level 0 (see :mod:`linumpy.io.pyramid`), at exactly the ratio of
-            the voxel sizes. A volume that is not a floating-point ZYX volume
-            is resized chunk by chunk instead, which rounds the scale to the
-            chunk size.
+            the voxel sizes, for every data type: integer volumes are rounded
+            to the nearest value. A CZYX volume is resized one channel at a
+            time. The levels are weighted means of level 0, so this is for
+            intensities; store the levels of a label volume with
+            :func:`write_omezarr_levels`.
         source : array, optional
             Level 0 in host memory, when the caller still holds it, so the GPU
             path does not read it back from disk.
@@ -1219,6 +1243,9 @@ class AnalysisOmeZarrWriter(OmeZarrWriter):
         if n_levels is not None:
             super().finalize(res, n_levels)
             return
+        # A leading channel axis is kept as it is: only z, y, x are resampled.
+        lead = [int(v) for v in self.shape[:-3]] if len(self.shape) == 4 else []
+        res = list(res)[-3:] if lead else res
         # Convert base resolution to microns
         base_res_um = [r * 1000 for r in res]  # mm to µm
         min_base_res_um = min(base_res_um)
@@ -1270,11 +1297,11 @@ class AnalysisOmeZarrWriter(OmeZarrWriter):
                 scale_factors = [uniform_scale] * len(base_res_um)
 
             # Calculate target shape using scale factors
-            target_shape = [max(1, int(s / sf)) for s, sf in zip(self.shape, scale_factors, strict=False)]
+            target_shape = lead + [max(1, int(s / sf)) for s, sf in zip(self.shape[len(lead) :], scale_factors, strict=False)]
 
             # Calculate target resolution per-dimension
             target_res_mm = [r * sf for r, sf in zip(res, scale_factors, strict=False)]
-            resolutions.append(target_res_mm)
+            resolutions.append([1.0] * len(lead) + target_res_mm)
 
             # Display resolution info
             target_res_um = [r * 1000 for r in target_res_mm]

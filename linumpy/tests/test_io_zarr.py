@@ -576,3 +576,38 @@ def test_given_levels_must_match_in_number_type_and_dimensions(tmp_path: Path) -
     write_omezarr_levels(tmp_path / "a.ome.zarr", [fine, coarse], scales, zeros)
     with pytest.raises(FileExistsError):
         write_omezarr_levels(tmp_path / "a.ome.zarr", [fine, coarse], scales, zeros)
+
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16, np.float32])
+@pytest.mark.parametrize("channels", [0, 2])
+def test_analysis_levels_are_at_the_stated_voxel_ratio_for_every_type_and_for_channels(
+    tmp_path: Path, dtype: type, channels: int
+) -> None:
+    """A blob stays at its place in every level: the shape is not a whole number of chunks at 25 and 50 um."""
+    from scipy.ndimage import center_of_mass
+
+    from linumpy.io.zarr import AnalysisOmeZarrWriter, read_omezarr_origins, read_omezarr_resolutions
+
+    centres = [(20.0, 33.0, 47.0), (30.0, 25.0, 60.0)][: max(channels, 1)]
+    top = 200 if np.issubdtype(dtype, np.integer) else 1.0
+    blobs = np.stack([(top * _blob((52, 70, 90), centre, 5.0)).astype(dtype) for centre in centres])
+    volume = blobs if channels else blobs[0]
+    folder = tmp_path / "volume.ome.zarr"
+    writer = AnalysisOmeZarrWriter(folder, volume.shape, chunk_shape=(1, 16, 16, 16)[-volume.ndim :], dtype=dtype)
+    writer[:] = volume
+    writer.finalize(list(VOXEL_SIZE_MM), target_resolutions_um=[10, 25, 50], make_isotropic=True, use_gpu=False)
+
+    scales, origins = read_omezarr_resolutions(folder), read_omezarr_origins(folder)
+    assert scales[2] == [1.0, 0.05, 0.05, 0.05][-volume.ndim :]
+    assert origins[2] == [0.0, 0.02, 0.02, 0.02][-volume.ndim :]
+    for level in (1, 2):
+        stored = read_omezarr(folder, level=level)[0]
+        assert stored.dtype == dtype
+        assert stored.shape[:-3] == volume.shape[:-3]
+        data = np.asarray(stored[:], dtype=np.float64)
+        for channel, centre in enumerate(centres):
+            found = center_of_mass(data[channel] if channels else data)
+            place_mm = [c * v + o for c, v, o in zip(found, scales[level][-3:], origins[level][-3:], strict=True)]
+            expected_mm = [c * v for c, v in zip(centre, VOXEL_SIZE_MM, strict=True)]
+            # Within a tenth of a coarse voxel; rounding to whole numbers costs an integer volume a little.
+            assert np.abs(np.subtract(place_mm, expected_mm)).max() < 0.1 * scales[level][-1]
