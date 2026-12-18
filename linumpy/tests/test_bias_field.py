@@ -192,15 +192,19 @@ def test_tissue_mask_silhouette_gpu_mask_multiplies_cupy_volume():
 @pytest.mark.skipif(not GPU_AVAILABLE, reason="GPU not available")
 def test_bias_save_writes_cupy_volume(tmp_path):
     """zarr cannot ingest CuPy arrays; _save must host-copy first."""
-    import argparse
-
     import cupy as cp
 
-    from scripts.illumination.linum_correct_bias_field import _save
+    from linumpy.io.zarr import read_omezarr
+    from scripts.illumination.linum_correct_bias_field import _build_arg_parser, _save
 
     arr = cp.ones((4, 8, 8), dtype=cp.float32)
-    args = argparse.Namespace(n_levels=0, pyramid_resolutions=None, make_isotropic=False)
-    _save(arr, str(tmp_path / "out.ome.zarr"), [0.01, 0.01, 0.01], args)
+    out = tmp_path / "out.ome.zarr"
+    # The arguments come from the script's own parser, so they hold every option that _save reads.
+    args = _build_arg_parser().parse_args(["in.ome.zarr", str(out), "--n_levels", "0", "--no_isotropic", "--backend", "gpu"])
+    _save(arr, str(out), [0.01, 0.01, 0.01], args)
+
+    written, _ = read_omezarr(out, level=0)
+    np.testing.assert_array_equal(np.asarray(written[:]), np.ones((4, 8, 8), dtype=np.float32))
 
 
 # ---------------------------------------------------------------------------
