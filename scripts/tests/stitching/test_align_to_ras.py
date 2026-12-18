@@ -312,3 +312,27 @@ def test_background_value_follows_agarose_floor(align_module):
     vol = np.full((20, 20, 20), 0.02, dtype=np.float32)
     vol[5:15, 5:15, 5:15] = 0.5
     assert align_module._background_value(vol) == pytest.approx(0.02)
+
+
+# ---------------------------------------------------------------------------
+# get_pyramid_resolutions_from_zarr
+# ---------------------------------------------------------------------------
+
+
+def test_pyramid_resolutions_are_read_from_a_zarr_v3_store_and_from_its_archive(align_module, tmp_path):
+    """The levels of the input are found in an OME-Zarr 0.6 store, where the pyramid sits under "ome"."""
+    from linumpy.io.zarr import AnalysisOmeZarrWriter, pack_zipstore
+
+    folder = tmp_path / "stack.ome.zarr"
+    volume = np.random.default_rng(0).random((40, 60, 60), dtype=np.float32)
+    writer = AnalysisOmeZarrWriter(folder, volume.shape, chunk_shape=(16, 16, 16), dtype=np.float32)
+    writer[:] = volume
+    writer.finalize([0.01, 0.01, 0.01], target_resolutions_um=[10, 25, 50], use_gpu=False)
+
+    assert align_module.get_pyramid_resolutions_from_zarr(folder) == [10.0, 25.0, 50.0]
+    assert align_module.get_pyramid_resolutions_from_zarr(pack_zipstore(folder)) == [10.0, 25.0, 50.0]
+
+
+def test_pyramid_resolutions_are_none_for_a_folder_that_is_no_pyramid(align_module, tmp_path):
+    assert align_module.get_pyramid_resolutions_from_zarr(tmp_path) is None
+    assert align_module.get_pyramid_resolutions_from_zarr(tmp_path / "missing.ome.zarr") is None

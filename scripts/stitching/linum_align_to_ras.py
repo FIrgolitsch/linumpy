@@ -33,7 +33,7 @@ from linumpy.imaging.orientation import (
     reorder_resolution,
     store_transform_in_metadata,
 )
-from linumpy.io.zarr import AnalysisOmeZarrWriter, read_omezarr
+from linumpy.io.zarr import AnalysisOmeZarrWriter, read_omezarr, read_omezarr_resolutions
 from linumpy.reference import allen
 from linumpy.utils.planes import copy_threaded
 from linumpy.utils.progress import report
@@ -284,43 +284,21 @@ def get_pyramid_resolutions_from_zarr(zarr_path: Path) -> list[float] | None:
     Parameters
     ----------
     zarr_path : Path
-        Path to OME-Zarr file
+        Path to OME-Zarr file: any version that :func:`linumpy.io.zarr.read_omezarr`
+        reads, as a folder or as a Zarr ZipStore archive
 
     Returns
     -------
     list of float or None
         Target resolutions in microns, or None if not found
     """
-    for metadata_file in ["zarr.json", ".zattrs"]:
-        metadata_path = zarr_path / metadata_file
-        if not metadata_path.exists():
-            continue
-
-        try:
-            with Path(metadata_path).open(encoding="utf-8") as f:
-                metadata = json.load(f)
-        except OSError, json.JSONDecodeError:
-            continue
-
-        multiscales = metadata.get("multiscales", [])
-        if not multiscales:
-            continue
-
-        resolutions = []
-        for dataset in multiscales[0].get("datasets", []):
-            transforms = dataset.get("coordinateTransformations", [])
-            for tr in transforms:
-                if tr.get("type") == "scale" and "scale" in tr:
-                    # Get finest spatial dimension, convert mm to µm
-                    scale = tr["scale"][-3:]
-                    res_um = min(float(s) for s in scale) * 1000
-                    resolutions.append(res_um)
-                    break
-
-        if resolutions:
-            return resolutions
-
-    return None
+    try:
+        scales = read_omezarr_resolutions(zarr_path)
+    except OSError, ValueError:
+        # Not an OME-Zarr pyramid (no store, no group, no multiscales entry).
+        return None
+    # Finest spatial dimension of each level, mm to µm (0.025 * 1000 is not exactly 25).
+    return [round(min(float(v) for v in scale[-3:]) * 1000, 6) for scale in scales] or None
 
 
 def apply_transform_to_zarr(
