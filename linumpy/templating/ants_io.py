@@ -132,9 +132,15 @@ def load_zarr_scale_from_node(node: Node, resolution_level: int = 1) -> list[flo
         raise IndexError(
             f"resolution_level {resolution_level} out of range for node with {len(transforms)} coordinate transform(s)."
         )
-    level_transform = transforms[resolution_level]
     # An OME-Zarr coordinate transformation is a list of dicts; we want the
-    # 'scale' entry (there is exactly one scale transform per level).
+    # 'scale' entry (there is exactly one scale transform per level). In
+    # OME-Zarr 0.6 a level that also has a translation holds both inside one
+    # 'sequence' entry.
+    level_transform = [
+        part
+        for entry in transforms[resolution_level]
+        for part in (entry.get("transformations", []) if entry.get("type") == "sequence" else [entry])
+    ]
     scale = None
     for entry in level_transform:
         if isinstance(entry, dict) and entry.get("type") == "scale":
@@ -176,19 +182,64 @@ def convert_dask_to_ants(
         to match the liom-toolkit reference exactly.
     :return: The converted ANTs image.
     """
+    scale = load_zarr_scale_from_node(node, resolution_level=resolution_level)
+    return _array_to_ants(np.asarray(dask_array.compute()), scale, volume_direction, dtype)
+
+
+def _array_to_ants(
+    array_zyx: np.ndarray,
+    scale: Sequence[float],
+    volume_direction: Sequence[Sequence[float]],
+    dtype: str | type | None,
+) -> ANTsImage:
+    """Build an :class:`ANTsImage` from a ``(Z, Y, X)`` array and its voxel scale."""
     ants = _require("ants", "install ANTsPy (antspyx)")
 
-    array = np.asarray(dask_array.compute())
     # (Z, Y, X) -> (X, Y, Z) for ITK/ANTs convention.
-    array = np.transpose(array, (2, 1, 0))
+    array = np.transpose(array_zyx, (2, 1, 0))
     if dtype is not None:
         array = array.astype(dtype)
-    ants_image = ants.from_numpy(array)
 
-    scale = load_zarr_scale_from_node(node, resolution_level=resolution_level)
-    ants_image.set_spacing(scale)
+    ants_image = ants.from_numpy(array)
+    ants_image.set_spacing([float(v) for v in scale])
     ants_image.set_direction(np.asarray(volume_direction))
     return ants_image
+
+
+def load_ants_image(
+    zarr_path: str | Path,
+    resolution_level: int = 2,
+    channel: int = 0,
+    volume_direction: Sequence[Sequence[float]] = DEFAULT_VOLUME_DIRECTION,
+    dtype: str | type | None = None,
+) -> ANTsImage:
+    """Load an :class:`ANTsImage` from an OME-Zarr store by its path.
+
+    Reads with :func:`linumpy.io.zarr.read_omezarr`, so every OME-Zarr
+    version that linumpy reads (0.4, 0.5, 0.6) works, as a folder or as a
+    Zarr ZipStore archive, and ``ome_zarr`` is not needed. Voxels, axis
+    order and spacing are handled as in :func:`load_ants_image_from_node`.
+    The translation of a pyramid level is not carried into the origin of the
+    image, as in the node-based functions: images of different levels are
+    half a voxel difference apart, images of one level line up.
+
+    :param zarr_path: Folder store or ZipStore archive.
+    :param resolution_level: The multiscale resolution level to load.
+    :param channel: Channel index to load for a ``(C, Z, Y, X)`` store.
+    :param volume_direction: 3x3 ANTs direction matrix.
+    :param dtype: Optional cast dtype (see :func:`convert_dask_to_ants`).
+    :return: The loaded ANTs image.
+    :raises IndexError: If ``resolution_level`` is not in the store.
+    :raises ValueError: If the selected channel is out of range.
+    """
+    read_omezarr = _require("linumpy.io.zarr", "linumpy.io.zarr ships with linumpy").read_omezarr
+    image, scale = read_omezarr(Path(zarr_path), level=resolution_level)
+    shape = tuple(image.shape)
+    if len(shape) == 4:
+        if not 0 <= channel < shape[0]:
+            raise ValueError(f"channel {channel} out of range for 4D store with {shape[0]} channel(s).")
+        image = image[channel]
+    return _array_to_ants(np.asarray(image[:]), list(scale)[-3:], volume_direction, dtype)
 
 
 def load_ants_image_from_node(

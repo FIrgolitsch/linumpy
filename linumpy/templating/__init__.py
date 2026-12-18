@@ -16,6 +16,9 @@ from linumpy.templating.ants_io import (
     convert_dask_to_ants as convert_dask_to_ants,
 )
 from linumpy.templating.ants_io import (
+    load_ants_image as load_ants_image,
+)
+from linumpy.templating.ants_io import (
     load_ants_image_from_node as load_ants_image_from_node,
 )
 from linumpy.templating.ants_io import (

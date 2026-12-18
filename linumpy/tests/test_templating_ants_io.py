@@ -154,3 +154,25 @@ def test_load_resolution_level_out_of_range_raises(tmp_path: Path) -> None:
     node = _read_node(store)
     with pytest.raises(IndexError):
         load_ants_image_from_node(node, resolution_level=99)
+
+
+def test_load_ants_image_by_path_reads_a_level_of_a_folder_and_of_its_archive(tmp_path: Path) -> None:
+    """Without ome_zarr: the 50 um level of a 0.6 pyramid, the same from the folder and from the ZipStore."""
+    from linumpy.io.zarr import AnalysisOmeZarrWriter, pack_zipstore
+    from linumpy.templating.ants_io import load_ants_image
+
+    folder = tmp_path / "volume.ome.zarr"
+    volume = np.random.default_rng(0).random((40, 50, 60), dtype=np.float32)
+    writer = AnalysisOmeZarrWriter(folder, volume.shape, chunk_shape=(16, 16, 16), dtype=np.float32)
+    writer[:] = volume
+    writer.finalize([0.01, 0.01, 0.01], target_resolutions_um=[10, 25, 50], use_gpu=False)
+    level2 = np.asarray(read_omezarr(folder, 2)[0][:])
+
+    for source in (folder, pack_zipstore(folder)):
+        image = load_ants_image(source, resolution_level=2)
+        assert tuple(image.shape) == level2.shape[::-1]
+        np.testing.assert_allclose(image.spacing, (0.05, 0.05, 0.05))
+        np.testing.assert_array_equal(ants_image_to_array(image), level2)
+
+    with pytest.raises(IndexError):
+        load_ants_image(folder, resolution_level=3)
