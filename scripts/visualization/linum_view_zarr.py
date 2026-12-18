@@ -47,8 +47,8 @@ def main() -> None:
     # Prepare the viewer
     viewer = napari.Viewer()
     viewer.add_image(vol, scale=scales, colormap="magma")
-    viewer.scale_bar.visible = True
-    viewer.scale_bar.unit = "um"
+    viewer.canvas.overlays.scale_bar.visible = True
+    viewer.canvas.overlays.scale_bar.unit = "um"
 
     # Run the viewer
     napari.run()

@@ -36,8 +36,8 @@ def main() -> None:
 
     # Prepare the viewer
     viewer = napari.Viewer()
-    viewer.scale_bar.visible = True
-    viewer.scale_bar.unit = "mm"
+    viewer.canvas.overlays.scale_bar.visible = True
+    viewer.canvas.overlays.scale_bar.unit = "mm"
     viewer.add_image(dask_data, contrast_limits=(imin, imax), colormap="magma", scale=res)
 
     # Run the viewer

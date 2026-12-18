@@ -136,7 +136,7 @@ def main() -> None:
     """Run function operation."""
     parser = _build_arg_parser()
     args = parser.parse_args()
-    logging.getLogger().setLevel(logging.getLevelName(args.verbose))
+    logging.getLogger().setLevel(args.verbose)
 
     tiff_files = check_folders(parser, args.in_folder)
     logging.info("Found %s channels and %s slices in z.", len(tiff_files), len(tiff_files[0]))

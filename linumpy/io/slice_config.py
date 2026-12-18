@@ -192,7 +192,7 @@ def write(
     rows_list = [dict(r) for r in rows]
     for r in rows_list:
         r["slice_id"] = normalize_slice_id(r.get("slice_id", ""))
-    rows_list.sort(key=lambda r: r.get("slice_id", ""))
+    rows_list.sort(key=lambda r: str(r.get("slice_id", "")))
 
     header = _build_header(rows_list, extra_columns)
     path = Path(path)

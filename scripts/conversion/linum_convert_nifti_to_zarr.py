@@ -45,8 +45,8 @@ def main() -> None:
 
     # Normalize the data
     if args.normalize:
-        vol -= vol.min()
-        vol /= vol.max()
+        vol = vol - vol.min()
+        vol = vol / vol.max()
 
     # Invert the x and z axis
     vol = np.moveaxis(vol, (0, 1, 2), (2, 1, 0))

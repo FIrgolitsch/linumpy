@@ -40,10 +40,10 @@ dependencies = [
     "hyperactive",
     "basicpy>=2.0.0,<2.1",
     "linum-basic[viz]",
-    "zarr>=3.2.0",
-    "ome-zarr>=0.16.0",
+    "zarr>=3.4.2",
+    "ome-zarr>=0.22.0",
     "napari",
-    "napari-ome-zarr",
+    "napari-ome-zarr>=0.11.0",
     "pynrrd",
     "numcodecs",
     "threadpoolctl",
@@ -182,7 +182,7 @@ docs = [
 [dependency-groups]
 dev = [
     "ruff>=0.11",
-    "ty>=0.0.27",
+    "ty>=1.5.0",
     "pytest>=7.0.0",
     "pytest-cov>=4.0.0",
     "pytest-console-scripts",
@@ -211,6 +211,8 @@ override-dependencies = [
 # linum-basic is not published on PyPI; resolve it from Frans's fork (in-step with
 # this linumpy fork) so the most recent upstream-staging work is available here.
 linum-basic = { git = "https://github.com/FIrgolitsch/Linum-BaSiC.git", branch = "upstream-staging" }
+# ome-zarr 0.22.0 is a release on GitHub (2026-12-03) that is not on PyPI, which ends at 0.21.0.
+ome-zarr = { git = "https://github.com/ome/ome-zarr-py.git", tag = "v0.22.0" }
 
 [tool.pytest.ini_options]
 filterwarnings = [
@@ -336,7 +338,8 @@ include = ["linumpy/tests/**", "scripts/tests/**", "**/test_*.py", "**/conftest.
 
 [tool.ty.overrides.rules]
 possibly-unresolved-reference = "ignore"
-unresolved-attribute = "ignore"
+missing-attribute = "ignore"
+missing-union-attribute = "ignore"
 invalid-assignment = "ignore"
 
 # GPU modules use conditional imports and duck-typed array backends;
@@ -345,7 +348,8 @@ invalid-assignment = "ignore"
 include = ["linumpy/gpu/**"]
 
 [tool.ty.overrides.rules]
-unresolved-attribute = "ignore"
+missing-attribute = "ignore"
+missing-union-attribute = "ignore"
 not-subscriptable = "warn"
 invalid-assignment = "ignore"
-call-non-callable = "ignore"
+not-callable = "ignore"

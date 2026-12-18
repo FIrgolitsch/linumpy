@@ -287,7 +287,7 @@ class SystemDiagnostics:
 
             try:
                 blas_info = np.show_config(mode="dicts")
-                if blas_info and "Build Dependencies" in blas_info:
+                if "Build Dependencies" in blas_info:
                     blas = blas_info.get("Build Dependencies", {}).get("blas", {})
                     print(f"  BLAS: {blas.get('name', 'unknown')}")
                     self.results["python"]["blas"] = blas.get("name", "unknown")

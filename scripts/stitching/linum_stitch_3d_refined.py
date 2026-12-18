@@ -98,7 +98,7 @@ def stitch_with_refinements(
     refinements: Any,
     output_shape: Any,
     _overlap_fraction: float = 0.2,
-) -> None:
+) -> np.ndarray:
     """Stitch tiles using pre-computed positions with optional registration refinements."""
     tile_height, tile_width = tile_shape[1], tile_shape[2]
     nx = volume.shape[1] // tile_height

@@ -160,7 +160,8 @@ def read_slab_bounds(zarr_path: Any, n_z: int) -> list[tuple[int, int]] | None:
         raw_depth = attrs.get(SLAB_Z_DEPTH_KEY)
         if not isinstance(raw_starts, list) or not isinstance(raw_depth, int | float):
             return None
-        starts = [float(s) for s in raw_starts]
+        values: list[Any] = raw_starts
+        starts = [float(s) for s in values]
     except Exception:
         return None
     if len(starts) < 2 or raw_depth <= 0:

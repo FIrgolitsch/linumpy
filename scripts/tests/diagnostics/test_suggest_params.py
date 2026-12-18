@@ -71,7 +71,7 @@ def test_detect_rehoming_mad_outlier(mod):
 
 
 # ---------------------------------------------------------------------------
-# analyze_metadata: overlap_fraction read from state.json 
+# analyze_metadata: overlap_fraction read from state.json
 # ---------------------------------------------------------------------------
 
 
@@ -83,7 +83,7 @@ def test_analyze_metadata_overlap(mod, tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# build_config_snippet: 3D stitch_overlap_fraction emission 
+# build_config_snippet: 3D stitch_overlap_fraction emission
 # ---------------------------------------------------------------------------
 
 
@@ -96,7 +96,7 @@ def test_build_config_snippet_overlap(mod, shift_stats):
 
 
 # ---------------------------------------------------------------------------
-# build_config_snippet: 2.5D initial_overlap emission 
+# build_config_snippet: 2.5D initial_overlap emission
 # ---------------------------------------------------------------------------
 
 

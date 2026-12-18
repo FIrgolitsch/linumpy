@@ -64,7 +64,7 @@ def _parse_checksum(data: JSON) -> bool:
 class NvcompZstdCodec(BytesBytesCodec):
     """zstd codec that decodes/encodes on an NVIDIA GPU via nvCOMP."""
 
-    is_fixed_size = True
+    # No is_fixed_size here: the size of a zstd stream depends on the data, which is zarr's default (False).
 
     level: int = 0
     checksum: bool = False

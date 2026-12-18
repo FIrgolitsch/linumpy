@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Generator
 
 Backend = Literal["auto", "kvikio", "zarr-gpu"]
 
@@ -162,7 +162,7 @@ def read_zarr_to_gpu(array_path: str | Path, *, prefer: Backend = "auto") -> Any
 
 
 @contextmanager
-def gpu_zarr_context() -> Iterator[None]:
+def gpu_zarr_context() -> Generator[None]:
     """Context manager that puts zarr into GPU mode for arbitrary slice reads.
 
     Inside this context, any subsequent ``zarr.open_array(...)`` returns an
