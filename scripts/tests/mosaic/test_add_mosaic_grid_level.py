@@ -26,6 +26,9 @@ def _make_grid(script_runner, path, *extra):
             "--no-fix_galvo_shift",
             "--sharding_factor",
             2,
+            # Every level in these tests is made on the CPU: a level resized on the GPU differs from the
+            # CPU one in the last digits of float32, and the tests compare levels voxel by voxel.
+            "--no-use_gpu",
             *extra,
         ]
     )
