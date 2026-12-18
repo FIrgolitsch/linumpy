@@ -8,9 +8,10 @@ import linumpy.config.threads  # noqa: F401
 import argparse
 from pathlib import Path
 
+import dask.array as da
 import napari
-from ome_zarr.io import parse_url
-from ome_zarr.reader import Reader
+
+from linumpy.io.zarr import read_omezarr_resolutions, resolve_omezarr_level_path
 
 
 def _build_arg_parser() -> argparse.ArgumentParser:
@@ -26,18 +27,10 @@ def main() -> None:
     p = _build_arg_parser()
     args = p.parse_args()
 
-    # read the image data
-    loc = parse_url(args.input_zarr)
-    assert loc is not None
-    reader = Reader(loc)
-    # nodes may include images, labels etc
-    nodes = list(reader())
-
-    # first node will be the image pixel data
-    image_node = nodes[0]
-
-    dask_data = image_node.data
-    res = image_node.metadata["coordinateTransformations"][0][0]["scale"]
+    # Read the levels with linumpy's own reader, which reads OME-Zarr 0.4 to 0.6.
+    resolutions = read_omezarr_resolutions(args.input_zarr)
+    dask_data = [da.from_zarr(str(resolve_omezarr_level_path(args.input_zarr, level))) for level in range(len(resolutions))]
+    res = resolutions[0]
     imin = max(dask_data[-1].min().compute(), 0)
     imax = dask_data[-1].max().compute()
 
@@ -45,7 +38,7 @@ def main() -> None:
     viewer = napari.Viewer()
     viewer.scale_bar.visible = True
     viewer.scale_bar.unit = "mm"
-    viewer.add_image(dask_data, metadata=image_node.metadata, contrast_limits=(imin, imax), colormap="magma", scale=res)
+    viewer.add_image(dask_data, contrast_limits=(imin, imax), colormap="magma", scale=res)
 
     # Run the viewer
     napari.run()

@@ -23,41 +23,15 @@ from pathlib import Path
 
 import numpy as np
 import SimpleITK as sitk
-import zarr
-from ome_zarr.io import parse_url
-from ome_zarr.reader import Multiscales, Reader
 
-from linumpy.io.zarr import read_omezarr
+from linumpy.io.zarr import read_omezarr, read_omezarr_resolutions
 
 
 def _get_pyramid_info(zarr_path: Path) -> list[dict]:
     """Return metadata for every pyramid level without loading data."""
-    parsed = parse_url(str(zarr_path))
-    assert parsed is not None
-    reader = Reader(parsed)
-    nodes = list(reader())
-    image_node = nodes[0]
-
-    multiscale = None
-    for spec in image_node.specs:
-        if isinstance(spec, Multiscales):
-            multiscale = spec
-            break
-
-    coord_transforms_list = image_node.metadata["coordinateTransformations"]
-    n_levels = len(coord_transforms_list)
-
     levels = []
-    assert multiscale is not None
-    for i in range(n_levels):
-        scale = None
-        for tr in coord_transforms_list[i]:
-            if tr["type"] == "scale":
-                scale = tr["scale"]
-                break
-
-        dataset_path = multiscale.datasets[i]
-        arr = zarr.open_array(zarr_path / dataset_path, mode="r")
+    for i, scale in enumerate(read_omezarr_resolutions(zarr_path)):
+        arr, _ = read_omezarr(zarr_path, level=i)
         levels.append({"index": i, "shape": arr.shape, "scale_mm": scale})
 
     return levels

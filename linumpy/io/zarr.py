@@ -104,6 +104,112 @@ def generate_axes_dict(ndims: int = 3, unit: str = "millimeter") -> list:
     return axes[offset:]
 
 
+#: OME-Zarr (NGFF) version of the metadata the writers produce.
+NGFF_VERSION = "0.6"
+#: Name of the coordinate system every pyramid level maps into.
+COORDINATE_SYSTEM = "intrinsic"
+
+
+def build_multiscales(
+    paths: Sequence[str],
+    scales: Sequence[Sequence[float]],
+    axes: list,
+    metadata: dict,
+    name: str = "/",
+) -> dict:
+    """Return the OME-Zarr 0.6 ``multiscales`` entry of a pyramid whose levels share their outer edge.
+
+    Every level maps into one coordinate system (``intrinsic``): the first
+    level by a ``scale``, a coarser level by a ``sequence`` of a ``scale`` and
+    a ``translation``. linumpy makes a coarse level from blocks of level 0
+    that start at the outer edge of the volume, so the centre of coarse voxel
+    0 lies ``(v - v0) / 2`` from the centre of voxel 0 of level 0 on every
+    space axis (``v``, ``v0``: voxel sizes of the level and of level 0).
+    This is the translation the specification asks for after binning.
+
+    :type paths: list of str
+    :param paths: Path of the array of each level in the group, level 0 first.
+    :type scales: list of list of float
+    :param scales: Voxel size of each level, one value per axis.
+    :type axes: list of dict
+    :param axes: The axes, as :func:`generate_axes_dict` returns them.
+    :type metadata: dict
+    :param metadata: How the levels were made (``method``, ``version``, ``args``).
+    :type name: str
+    :param name: Name of the multiscale image.
+    :return multiscales: The entry to store in ``ome.multiscales``.
+    """
+    if len(paths) != len(scales) or not paths:
+        raise ValueError(f"Expected one voxel size per level, got {len(paths)} levels and {len(scales)} voxel sizes.")
+    is_space = [axis.get("type") == "space" for axis in axes]
+    base = [float(v) for v in scales[0]]
+    datasets = []
+    for path, level_scale in zip(paths, scales, strict=True):
+        scale = [float(v) for v in level_scale]
+        if len(scale) != len(axes):
+            raise ValueError(f"Level {path} has {len(scale)} voxel sizes for {len(axes)} axes.")
+        # Rounded to 1e-12 of the unit, so that (0.025 - 0.01) / 2 reads 0.0075.
+        translation = [round((v - v0) / 2, 12) if space else 0.0 for v, v0, space in zip(scale, base, is_space, strict=True)]
+        ends = {"input": {"path": path}, "output": {"name": COORDINATE_SYSTEM}}
+        transform: dict[str, Any]
+        if any(translation):
+            steps = [{"type": "scale", "scale": scale}, {"type": "translation", "translation": translation}]
+            transform = {"type": "sequence", **ends, "transformations": steps}
+        else:
+            transform = {"type": "scale", "scale": scale, **ends}
+        datasets.append({"path": path, "coordinateTransformations": [transform]})
+    return {
+        "name": name,
+        "coordinateSystems": [{"name": COORDINATE_SYSTEM, "axes": axes}],
+        "datasets": datasets,
+        "metadata": metadata,
+    }
+
+
+def write_multiscales_metadata(
+    group: zarr.Group,
+    paths: Sequence[str],
+    scales: Sequence[Sequence[float]],
+    axes: list,
+    metadata: dict,
+) -> None:
+    """Describe the pyramid of *group* in OME-Zarr 0.6 (see :func:`build_multiscales`).
+
+    Other keys under ``ome`` (``omero`` for instance) are kept.
+    """
+    attrs: dict[str, Any] = dict(group.attrs.asdict())
+    ome: dict[str, Any] = dict(attrs.get("ome") or {})
+    ome["version"] = NGFF_VERSION
+    ome["multiscales"] = [build_multiscales(paths, scales, axes, metadata)]
+    group.attrs.update({"ome": ome})
+
+
+def _level_transforms(dataset: dict) -> list[dict]:
+    """Return the scale and the translation of a level as one flat list.
+
+    OME-Zarr 0.6 wraps them in one ``sequence``; 0.4 and 0.5 list them side by side.
+    """
+    flat: list[dict] = []
+    for transform in dataset.get("coordinateTransformations") or []:
+        flat.extend(transform["transformations"] if transform.get("type") == "sequence" else [transform])
+    return flat
+
+
+def _level_values(dataset: dict, kind: str) -> list | None:
+    """Return the values of the first transformation of type *kind* (``scale`` or ``translation``) of a level."""
+    for transform in _level_transforms(dataset):
+        if transform.get("type") == kind:
+            return transform[kind]
+    return None
+
+
+def _axes_of(multiscales: dict) -> list:
+    """Return the axes of a pyramid: in its coordinate system (OME-Zarr 0.6) or beside the levels (0.4, 0.5)."""
+    if "axes" in multiscales:
+        return multiscales["axes"]
+    return multiscales["coordinateSystems"][0]["axes"]
+
+
 def create_directory(store_path: Path, overwrite: bool = False) -> Path:
     """Create directory at *store_path*, optionally removing an existing one."""
     directory = Path(store_path)
@@ -242,6 +348,15 @@ def save_omezarr(
         metadata=metadata,
     )
 
+    # ome_zarr writes OME-Zarr 0.5. Its resize maps the whole extent of a
+    # level onto the next one, so the levels share their outer edge like those
+    # of the other writers, and the same translation holds.
+    zarr_group = zarr.open_group(str(store_path), mode="r+")
+    written = _multiscales_of(zarr_group)
+    paths = [dataset["path"] for dataset in written["datasets"]]
+    scales = [_level_values(dataset, "scale") or [] for dataset in written["datasets"]]
+    write_multiscales_metadata(zarr_group, paths, scales, axes, written.get("metadata", metadata))
+
     return zarr_group
 
 
@@ -286,17 +401,13 @@ def read_omezarr(zarr_path: Path, level: int = 0) -> tuple:
     dataset = _read_multiscales(zarr_path)["datasets"][level]
     vol = zarr.open_array(Path(zarr_path) / dataset["path"], mode="r")
 
-    scale = [1] * len(vol.shape)
-    for tr in dataset.get("coordinateTransformations") or []:
-        if tr["type"] == "scale":
-            scale = tr["scale"]
-            break
+    scale = _level_values(dataset, "scale") or [1] * len(vol.shape)
 
     return vol, scale
 
 
 def _multiscales_of(group: zarr.Group) -> dict:
-    """Return the multiscales entry of an OME-Zarr group (NGFF 0.5, or 0.4 at the top level)."""
+    """Return the multiscales entry of an OME-Zarr group (NGFF 0.5 and 0.6, or 0.4 at the top level)."""
     attrs: dict[str, Any] = dict(group.attrs.asdict())
     holder: dict[str, Any] = attrs.get("ome", attrs)
     return holder["multiscales"][0]
@@ -360,7 +471,7 @@ def create_omezarr_level(
         shards=shards,
         dtype=level0.dtype,
         chunk_key_encoding=CurrentFormat().chunk_key_encoding,
-        dimension_names=[axis["name"] for axis in _multiscales_of(group)["axes"]],
+        dimension_names=[axis["name"] for axis in _axes_of(_multiscales_of(group))],
     )
     return array, name
 
@@ -380,14 +491,47 @@ def register_omezarr_level(zarr_path: Path, name: str, resolution: Sequence[floa
     holder: dict[str, Any] = attrs.get("ome", attrs)
     multiscales = holder["multiscales"][0]
     scale = [float(v) for v in resolution]
-    multiscales["datasets"].append({"path": name, "coordinateTransformations": [{"type": "scale", "scale": scale}]})
     # The levels are no longer a factor 2 apart: describe them as a grid written with its levels.
-    multiscales["metadata"] = {
+    metadata = {
         "method": "linumpy.io.zarr.OmeZarrWriter.add_level",
         "version": version("ome-zarr"),
-        "args": {"max_layer": len(multiscales["datasets"]) - 1},
+        "args": {"max_layer": len(multiscales["datasets"])},
     }
+    if "coordinateSystems" in multiscales:
+        # OME-Zarr 0.6: the new level gets its translation with its scale.
+        paths = [dataset["path"] for dataset in multiscales["datasets"]] + [name]
+        scales = [_level_values(dataset, "scale") or [] for dataset in multiscales["datasets"]] + [scale]
+        described = build_multiscales(paths, scales, _axes_of(multiscales), metadata, name=multiscales.get("name", "/"))
+        multiscales["datasets"] = described["datasets"]
+    else:
+        # A file of an earlier version keeps the form it has: voxel sizes only.
+        multiscales["datasets"].append({"path": name, "coordinateTransformations": [{"type": "scale", "scale": scale}]})
+    multiscales["metadata"] = metadata
     group.attrs.update(attrs)
+
+
+def read_omezarr_origins(zarr_path: Path) -> list[list[float]]:
+    """Return, for every pyramid level, the position of the centre of its first voxel.
+
+    This is the translation of the level, in the unit of the axes; zeros for a
+    level that has none. The volumes that :class:`OmeZarrWriter` and
+    :class:`AnalysisOmeZarrWriter` wrote before OME-Zarr 0.6 list only voxel
+    sizes, although their levels share their outer edge too: for such a file
+    the positions are ``(v - v0) / 2``, which this function does not assume.
+
+    :type zarr_path: str or Path
+    :param zarr_path: Path of the OME-Zarr group.
+    :return origins: One position per level, one value per axis, level 0 first.
+    """
+    origins = []
+    for dataset in _read_multiscales(zarr_path)["datasets"]:
+        translation = _level_values(dataset, "translation")
+        if translation is None:
+            scale = _level_values(dataset, "scale")
+            assert scale is not None, "A pyramid level has no scale transformation"
+            translation = [0.0] * len(scale)
+        origins.append([float(v) for v in translation])
+    return origins
 
 
 def read_omezarr_resolutions(zarr_path: Path) -> list[list[float]]:
@@ -403,13 +547,9 @@ def read_omezarr_resolutions(zarr_path: Path) -> list[list[float]]:
     """
     resolutions = []
     for dataset in _read_multiscales(zarr_path)["datasets"]:
-        scale = None
-        for tr in dataset.get("coordinateTransformations") or []:
-            if tr["type"] == "scale":
-                scale = [float(v) for v in tr["scale"]]
-                break
+        scale = _level_values(dataset, "scale")
         assert scale is not None, "A pyramid level has no scale transformation"
-        resolutions.append(scale)
+        resolutions.append([float(v) for v in scale])
     return resolutions
 
 
@@ -597,21 +737,16 @@ class OmeZarrWriter:
         n_expected = len(self.level_arrays) + 1
         if len(resolutions) != n_expected:
             raise ValueError(f"Expected {n_expected} voxel sizes (one per level), got {len(resolutions)}.")
-        datasets = []
         for i, res in enumerate(resolutions):
             if len(res) != len(self.shape):
                 raise ValueError(f"Voxel size of level {i} has {len(res)} values for {len(self.shape)} axes.")
-            scale = [float(v) for v in res]
-            datasets.append({"path": str(i), "coordinateTransformations": [{"type": "scale", "scale": scale}]})
 
         metadata = {
             "method": "linumpy.io.zarr.OmeZarrWriter.add_level",
             "version": version("ome-zarr"),
             "args": {"max_layer": len(self.level_arrays)},
         }
-        from ome_zarr.writer import write_multiscales_metadata
-
-        write_multiscales_metadata(self.root, datasets, axes=self.axes, metadata=metadata)
+        write_multiscales_metadata(self.root, [str(i) for i in range(n_expected)], resolutions, self.axes, metadata)
 
     def _downsample_pyramid_on_disk(self, parent: zarr.Group, paths: list) -> None:
         """Downsample the high-resolution array at *paths[0]* to fill each remaining level."""
@@ -696,9 +831,7 @@ class OmeZarrWriter:
         paths = [f"{i}" for i in range(n_levels + 1)]
         self._downsample_pyramid_on_disk(self.root, paths)
         transformations = create_transformation_dict(n_levels + 1, res, len(self.shape))
-        datasets = []
-        for p, t in zip(paths, transformations, strict=False):
-            datasets.append({"path": p, "coordinateTransformations": t})
+        scales = [transformation[0]["scale"] for transformation in transformations]
 
         pyramid_kw = {
             "max_layer": n_levels,
@@ -713,9 +846,7 @@ class OmeZarrWriter:
             "args": pyramid_kw,
         }
 
-        from ome_zarr.writer import write_multiscales_metadata
-
-        write_multiscales_metadata(self.root, datasets, axes=self.axes, metadata=metadata)
+        write_multiscales_metadata(self.root, paths, scales, self.axes, metadata)
 
 
 class AnalysisOmeZarrWriter(OmeZarrWriter):
@@ -972,12 +1103,6 @@ class AnalysisOmeZarrWriter(OmeZarrWriter):
 
         self._write_lower_levels(lower_levels, use_gpu, source)
 
-        # Create transformation metadata
-        datasets = []
-        for path, res_mm in zip(paths, resolutions, strict=False):
-            transforms = [{"type": "scale", "scale": res_mm}]
-            datasets.append({"path": path, "coordinateTransformations": transforms})
-
         ome_zarr_version = version("ome-zarr")
         metadata = {
             "method": "custom_resolution_pyramid",
@@ -985,6 +1110,4 @@ class AnalysisOmeZarrWriter(OmeZarrWriter):
             "args": {"target_resolutions_um": valid_targets, "make_isotropic": make_isotropic},
         }
 
-        from ome_zarr.writer import write_multiscales_metadata
-
-        write_multiscales_metadata(self.root, datasets, axes=self.axes, metadata=metadata)
+        write_multiscales_metadata(self.root, paths, resolutions, self.axes, metadata)

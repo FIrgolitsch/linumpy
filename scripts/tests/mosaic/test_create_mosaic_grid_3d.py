@@ -30,7 +30,8 @@ def _assert_omezarr_zyx_contract(zarr_path: Path, tile_dir: Path) -> None:
 
     ome_meta = cast(dict[str, Any], root.attrs["ome"])
     multiscales = cast(list[dict[str, Any]], ome_meta["multiscales"])
-    axes = [axis["name"] for axis in multiscales[0]["axes"]]
+    # OME-Zarr 0.6 keeps the axes in the coordinate system the levels map into.
+    axes = [axis["name"] for axis in multiscales[0]["coordinateSystems"][0]["axes"]]
     assert axes == ["z", "y", "x"]
     scale = multiscales[0]["datasets"][0]["coordinateTransformations"][0]["scale"]
     assert scale == [rz, rx, ry]

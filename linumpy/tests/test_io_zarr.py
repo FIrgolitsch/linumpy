@@ -153,16 +153,27 @@ def test_analysis_pyramid_still_resamples_an_anisotropic_base(tmp_path: Path) ->
     assert list(res0) == pytest.approx([0.01, 0.01, 0.01])
 
 
-def test_readers_agree_with_the_ome_zarr_reader(tmp_path: Path) -> None:
-    """The level paths and voxel sizes are read with zarr alone; ome_zarr's Reader has to give the same."""
+def test_readers_agree_with_the_ome_zarr_reader_on_a_file_it_wrote(tmp_path: Path) -> None:
+    """The level paths and voxel sizes are read with zarr alone; ome_zarr's Reader has to give the same.
+
+    ome_zarr writes and reads OME-Zarr 0.5, so the file is written with its own writer.
+    """
+    import zarr
     from ome_zarr.io import parse_url
     from ome_zarr.reader import Multiscales, Reader
+    from ome_zarr.writer import write_image
 
-    from linumpy.io.zarr import read_omezarr_resolutions, resolve_omezarr_level_path
+    from linumpy.io.zarr import generate_axes_dict, read_omezarr_origins, read_omezarr_resolutions, resolve_omezarr_level_path
 
     path = tmp_path / "volume.ome.zarr"
-    save_omezarr(
-        da.from_array(np.arange(16 * 32 * 32, dtype=np.float32).reshape(16, 32, 32)), path, (0.2, 0.01, 0.02), n_levels=2
+    data = da.from_array(np.arange(16 * 32 * 32, dtype=np.float32).reshape(16, 32, 32))
+    factors = [dict.fromkeys("zyx", 2**i) for i in (1, 2)]
+    write_image(
+        data,
+        zarr.open_group(str(path), mode="w"),
+        scale_factors=factors,
+        axes=generate_axes_dict(3),
+        scale={"z": 0.2, "y": 0.01, "x": 0.02},
     )
     location = parse_url(path)
     assert location is not None
@@ -177,6 +188,180 @@ def test_readers_agree_with_the_ome_zarr_reader(tmp_path: Path) -> None:
         assert resolve_omezarr_level_path(path, level) == path / spec.datasets[level]
         assert volume.shape == node.data[level].shape
     assert read_omezarr_resolutions(path) == [[float(v) for v in tr[0]["scale"]] for tr in transforms]
+    # ome_zarr states the translation of a resized level beside its scale; the reader returns what the file states.
+    stated = [next((tr["translation"] for tr in level if tr["type"] == "translation"), [0.0] * 3) for level in transforms]
+    assert stated[1] == [0.1, 0.005, 0.01]
+    assert read_omezarr_origins(path) == stated
+
+
+def _write_with(writer: str, path: Path, volume: np.ndarray) -> None:
+    """Write *volume* at 10 um with one of the three pyramid writers."""
+    from linumpy.io.zarr import AnalysisOmeZarrWriter, OmeZarrWriter
+
+    if writer == "save_omezarr":
+        save_omezarr(da.from_array(volume), path, voxel_size=VOXEL_SIZE_MM, chunks=(16, 16, 16), n_levels=2)
+    elif writer == "factor_2":
+        factor_2 = OmeZarrWriter(path, volume.shape, chunk_shape=(16, 16, 16), dtype=np.float32)
+        factor_2[:] = volume
+        factor_2.finalize(list(VOXEL_SIZE_MM), n_levels=2)
+    else:
+        analysis = AnalysisOmeZarrWriter(path, volume.shape, chunk_shape=(16, 16, 16), dtype=np.float32)
+        analysis[:] = volume
+        analysis.finalize(list(VOXEL_SIZE_MM), target_resolutions_um=[10, 25, 50], make_isotropic=True, use_gpu=False)
+
+
+def _blob(shape: tuple[int, int, int], centre: tuple[float, float, float], sigma: float) -> np.ndarray:
+    """A smooth blob away from the faces of the volume."""
+    grids = np.meshgrid(*(np.arange(n, dtype=np.float64) for n in shape), indexing="ij")
+    distance2 = sum((g - c) ** 2 for g, c in zip(grids, centre, strict=True))
+    return np.exp(-distance2 / (2 * sigma**2)).astype(np.float32)
+
+
+WRITERS = ["save_omezarr", "factor_2", "analysis"]
+
+
+@pytest.mark.parametrize("writer", WRITERS)
+def test_writers_describe_the_pyramid_in_ngff_06(tmp_path: Path, writer: str) -> None:
+    """One coordinate system; level 0 maps into it by a scale, a coarser level by scale then translation."""
+    import json
+
+    path = tmp_path / "volume.ome.zarr"
+    _write_with(writer, path, _blob((48, 64, 80), (20.0, 30.0, 45.0), 5.0))
+
+    ome = json.loads((path / "zarr.json").read_text())["attributes"]["ome"]
+    assert ome["version"] == "0.6"
+    (multiscales,) = ome["multiscales"]
+    assert "axes" not in multiscales
+    assert "version" not in multiscales
+    axes = [{"name": name, "type": "space", "unit": "millimeter"} for name in "zyx"]
+    assert multiscales["coordinateSystems"] == [{"name": "intrinsic", "axes": axes}]
+    datasets = multiscales["datasets"]
+    # ome_zarr, which save_omezarr uses for the arrays, names its levels s0, s1, s2.
+    expected_paths = ["s0", "s1", "s2"] if writer == "save_omezarr" else ["0", "1", "2"]
+    assert [dataset["path"] for dataset in datasets] == expected_paths
+    assert all((path / name / "zarr.json").is_file() for name in expected_paths)
+    base = None
+    for dataset in datasets:
+        (transform,) = dataset["coordinateTransformations"]
+        assert transform["input"] == {"path": dataset["path"]}
+        assert transform["output"] == {"name": "intrinsic"}
+        if base is None:
+            assert transform["type"] == "scale"
+            base = transform["scale"]
+            assert base == list(VOXEL_SIZE_MM)
+            continue
+        assert transform["type"] == "sequence"
+        scale, translation = transform["transformations"]
+        assert (scale["type"], translation["type"]) == ("scale", "translation")
+        # The specification, for binning: (voxel of the level - voxel of level 0) / 2.
+        expected = [(v - v0) / 2 for v, v0 in zip(scale["scale"], base, strict=True)]
+        np.testing.assert_allclose(translation["translation"], expected, rtol=0, atol=1e-12)
+        assert "input" not in scale
+        assert "output" not in translation
+
+
+@pytest.mark.parametrize("writer", WRITERS)
+def test_levels_line_up_in_the_coordinates_of_the_metadata(tmp_path: Path, writer: str) -> None:
+    """The same blob has the same centre of mass at every level, to a tenth of a voxel of that level.
+
+    With the voxel sizes alone the coarser levels lie a quarter of a voxel and more off.
+    """
+    from linumpy.io.zarr import read_omezarr_origins, read_omezarr_resolutions
+
+    path = tmp_path / "volume.ome.zarr"
+    _write_with(writer, path, _blob((48, 64, 80), (20.0, 30.0, 45.0), 5.0))
+
+    resolutions = read_omezarr_resolutions(path)
+    origins = read_omezarr_origins(path)
+    centres = []
+    for level, (resolution, origin) in enumerate(zip(resolutions, origins, strict=True)):
+        volume = np.asarray(read_omezarr(path, level=level)[0][:], dtype=np.float64)
+        total = volume.sum()
+        index = [
+            (volume.sum(axis=tuple(a for a in range(3) if a != axis)) * np.arange(volume.shape[axis])).sum() / total
+            for axis in range(3)
+        ]
+        centres.append(np.asarray(index) * resolution + origin)
+    assert len(centres) == 3
+    for level in (1, 2):
+        np.testing.assert_allclose(centres[level], centres[0], rtol=0, atol=0.1 * resolutions[level][0])
+        # Without the translation the level is off by more than the tolerance.
+        assert np.all(np.abs(centres[level] - np.asarray(origins[level]) - centres[0]) > 0.2 * resolutions[level][0])
+
+
+def _handmade_pyramid(path: Path, form: str) -> None:
+    """A two-level pyramid with the metadata written by hand in the form of one OME-Zarr version."""
+    import zarr
+
+    group = zarr.open_group(str(path), mode="w")
+    group.create_array("s0", shape=(4, 8, 8), dtype="float32", chunks=(4, 8, 8))
+    group.create_array("s1", shape=(2, 4, 4), dtype="float32", chunks=(2, 4, 4))
+    axes = [{"name": name, "type": "space", "unit": "millimeter"} for name in "zyx"]
+    fine = {"type": "scale", "scale": [0.2, 0.01, 0.01]}
+    coarse = {"type": "scale", "scale": [0.4, 0.02, 0.02]}
+    shift = {"type": "translation", "translation": [0.1, 0.005, 0.005]}
+    if form == "0.5":
+        datasets = [
+            {"path": "s0", "coordinateTransformations": [fine]},
+            {"path": "s1", "coordinateTransformations": [coarse, shift]},
+        ]
+        ome = {"version": "0.5", "multiscales": [{"axes": axes, "datasets": datasets}]}
+    else:
+        to_system = {"output": {"name": "physical"}}
+        datasets = [
+            {"path": "s0", "coordinateTransformations": [{**fine, "input": {"path": "s0"}, **to_system}]},
+            {
+                "path": "s1",
+                "coordinateTransformations": [
+                    {"type": "sequence", "input": {"path": "s1"}, **to_system, "transformations": [coarse, shift]}
+                ],
+            },
+        ]
+        ome = {
+            "version": "0.6",
+            "multiscales": [{"coordinateSystems": [{"name": "physical", "axes": axes}], "datasets": datasets}],
+        }
+    group.attrs["ome"] = ome
+
+
+@pytest.mark.parametrize("form", ["0.5", "0.6"])
+def test_readers_read_voxel_size_and_position_of_both_versions(tmp_path: Path, form: str) -> None:
+    """0.5 lists scale and translation side by side, 0.6 in one sequence; the readers return the same for both."""
+    from linumpy.io.zarr import read_omezarr_origins, read_omezarr_resolutions, resolve_omezarr_level_path
+
+    path = tmp_path / "handmade.ome.zarr"
+    _handmade_pyramid(path, form)
+
+    volume, scale = read_omezarr(path, level=1)
+    assert volume.shape == (2, 4, 4)
+    assert list(scale) == [0.4, 0.02, 0.02]
+    assert resolve_omezarr_level_path(path, 1) == path / "s1"
+    assert read_omezarr_resolutions(path) == [[0.2, 0.01, 0.01], [0.4, 0.02, 0.02]]
+    assert read_omezarr_origins(path) == [[0.0, 0.0, 0.0], [0.1, 0.005, 0.005]]
+
+
+def test_a_level_added_to_a_finished_file_gets_its_translation(tmp_path: Path) -> None:
+    """A level listed afterwards is described like one written with the file."""
+    from linumpy.io.zarr import (
+        OmeZarrWriter,
+        create_omezarr_level,
+        read_omezarr_origins,
+        read_omezarr_resolutions,
+        register_omezarr_level,
+    )
+
+    path = tmp_path / "grid.ome.zarr"
+    writer = OmeZarrWriter(path, shape=(8, 16, 16), chunk_shape=(8, 8, 8))
+    writer[:] = np.ones((8, 16, 16), dtype=np.float32)
+    writer.finalize([0.002, 0.001, 0.001], 0)
+
+    array, name = create_omezarr_level(path, (2, 4, 4), (2, 4, 4))
+    array[:] = np.ones((2, 4, 4), dtype=np.float32)
+    register_omezarr_level(path, name, [0.008, 0.004, 0.004])
+
+    assert name == "1"
+    assert read_omezarr_resolutions(path) == [[0.002, 0.001, 0.001], [0.008, 0.004, 0.004]]
+    np.testing.assert_allclose(read_omezarr_origins(path), [[0.0, 0.0, 0.0], [0.003, 0.0015, 0.0015]], rtol=0, atol=1e-12)
 
 
 def test_readers_accept_a_pyramid_described_at_the_top_level_and_refuse_a_plain_group(tmp_path: Path) -> None:
