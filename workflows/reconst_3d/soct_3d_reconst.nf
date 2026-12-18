@@ -1608,9 +1608,10 @@ process stack {
     # joint_level_at_handover 1
     # joint_at_surface_of_whole_window_slabs 1${joint_profile_marker}${slab_gain_marker}
     linum-stack-slices-motor slices ${shifts_file} ${subject_name}.ome.zarr ${options}
-    # The chunks are zstd-compressed already: store them, deflating gains nothing.
-    echo "[stack] zipping the volume"
-    zip -0 -q -r ${subject_name}.ome.zarr.zip ${subject_name}.ome.zarr
+    # One Zarr ZipStore archive that zarr opens in place: the keys of the store at the root of the
+    # archive, stored (the chunks are zstd-compressed already, deflating gains nothing).
+    echo "[stack] packing the volume into a Zarr ZipStore"
+    linum-pack-zarr-zipstore ${subject_name}.ome.zarr ${subject_name}.ome.zarr.zip
     echo "[stack] drawing the overview pictures"
     linum-screenshot-omezarr ${subject_name}.ome.zarr ${subject_name}.png
     linum-screenshot-omezarr-annotated ${subject_name}.ome.zarr ${subject_name}_annotated.png ${annotated_args}
@@ -1694,9 +1695,10 @@ process correct_bias_field {
         ${mask_component_flag}${harmonize_flags} \
         ${Helpers.pyramidArgs(params)}
 
-    # The chunks are zstd-compressed already: store them, deflating gains nothing.
-    echo "[correct_bias_field] zipping the volume"
-    zip -0 -q -r ${subject_name}.ome.zarr.zip ${subject_name}.ome.zarr
+    # One Zarr ZipStore archive that zarr opens in place: the keys of the store at the root of the
+    # archive, stored (the chunks are zstd-compressed already, deflating gains nothing).
+    echo "[correct_bias_field] packing the volume into a Zarr ZipStore"
+    linum-pack-zarr-zipstore ${subject_name}.ome.zarr ${subject_name}.ome.zarr.zip
 
     echo "[correct_bias_field] drawing the overview pictures"
     linum-screenshot-omezarr ${subject_name}.ome.zarr ${subject_name}.png
@@ -1752,9 +1754,10 @@ process align_to_ras {
         --level ${params.allen_registration_level} \
         ${orientation_arg} ${rotation_arg} ${preview_arg} ${orientation_preview_arg} \
         ${ras_pyramid_opts}
-    # The chunks are zstd-compressed already: store them, deflating gains nothing.
-    echo "[align_to_ras] zipping the volume"
-    zip -0 -q -r ${subject_name}_ras.ome.zarr.zip ${subject_name}_ras.ome.zarr
+    # One Zarr ZipStore archive that zarr opens in place: the keys of the store at the root of the
+    # archive, stored (the chunks are zstd-compressed already, deflating gains nothing).
+    echo "[align_to_ras] packing the volume into a Zarr ZipStore"
+    linum-pack-zarr-zipstore ${subject_name}_ras.ome.zarr ${subject_name}_ras.ome.zarr.zip
     """
 
     stub:

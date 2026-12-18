@@ -153,7 +153,7 @@ Processes mosaic grids through multiple correction and stitching steps to produc
 ### Output
 
 1. **3D volume**: `{subject_name}.ome.zarr` (subject auto-extracted from input path; override with `subject_name` param)
-2. **Compressed volume**: `{subject_name}.ome.zarr.zip`
+2. **Volume as one file**: `{subject_name}.ome.zarr.zip`, a Zarr ZipStore archive of the same store (`zarr.json` at the root of the archive; open it with `zarr.storage.ZipStore(path, mode="r")` or with `linumpy.io.zarr.read_omezarr`)
 3. **Preview images**: `{subject_name}.png`, `{subject_name}_annotated.png`; per-slice previews in `common_space_previews/` and `previews/stitched_slices/`; atlas preview in `align_to_ras/` (when `align_to_ras_enabled = true`)
 
 ### Processing Steps
