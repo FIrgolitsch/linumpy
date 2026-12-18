@@ -420,3 +420,93 @@ def test_thread_settings_reach_dask_and_simpleitk_through_the_environment() -> N
     )
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert result.stdout.split() == ["threads", "False", "Pool"], result.stdout
+
+
+def _packed_pyramid(tmp_path: Path) -> tuple[Path, Path, np.ndarray]:
+    """A small pyramid as a folder store and the archive packed from it."""
+    from linumpy.io.zarr import AnalysisOmeZarrWriter, pack_zipstore
+
+    folder = tmp_path / "volume.ome.zarr"
+    volume = _blob((48, 64, 80), (20.0, 30.0, 45.0), 5.0)
+    writer = AnalysisOmeZarrWriter(folder, volume.shape, chunk_shape=(16, 16, 16), dtype=np.float32)
+    writer[:] = volume
+    writer.finalize(list(VOXEL_SIZE_MM), target_resolutions_um=[10, 25, 50], make_isotropic=True, use_gpu=False)
+    return folder, pack_zipstore(folder), volume
+
+
+def test_packed_archive_is_a_zipstore_that_zarr_opens_at_its_root(tmp_path: Path) -> None:
+    """No top folder, zarr.json first, every file once, nothing compressed; zarr reads the same voxels."""
+    import zipfile
+
+    import zarr
+    import zarr.storage
+
+    folder, archive, volume = _packed_pyramid(tmp_path)
+
+    assert archive == tmp_path / "volume.ome.zarr.zip"
+    assert folder.is_dir()
+    with zipfile.ZipFile(archive) as packed:
+        infos = packed.infolist()
+        names = [info.filename for info in infos]
+        assert names[0] == "zarr.json"
+        assert len(set(names)) == len(names)
+        assert not any(info.is_dir() for info in infos)
+        assert all(info.compress_type == zipfile.ZIP_STORED for info in infos)
+        assert packed.testzip() is None
+        # The entries are the files of the folder store, byte for byte.
+        files = {path.relative_to(folder).as_posix(): path for path in folder.rglob("*") if path.is_file()}
+        assert set(names) == set(files)
+        assert all(packed.read(name) == files[name].read_bytes() for name in names)
+        # Metadata of the root and of the arrays comes before the first chunk.
+        metadata = [name.endswith("zarr.json") for name in names]
+        assert metadata == sorted(metadata, reverse=True)
+
+    group = zarr.open_group(zarr.storage.ZipStore(archive, mode="r"), mode="r")
+    assert sorted(group.array_keys()) == ["0", "1", "2"]
+    level0 = zarr.open_array(store=zarr.storage.ZipStore(archive, mode="r"), path="0", mode="r")
+    np.testing.assert_array_equal(np.asarray(level0[:]), volume)
+
+
+def test_readers_read_a_packed_archive_like_its_folder(tmp_path: Path) -> None:
+    from linumpy.io.zarr import read_omezarr_origins, read_omezarr_resolutions
+
+    folder, archive, _ = _packed_pyramid(tmp_path)
+
+    assert read_omezarr_resolutions(archive) == read_omezarr_resolutions(folder)
+    assert read_omezarr_origins(archive) == read_omezarr_origins(folder)
+    for level in range(3):
+        from_archive, scale = read_omezarr(archive, level=level)
+        from_folder, scale_folder = read_omezarr(folder, level=level)
+        assert list(scale) == list(scale_folder)
+        np.testing.assert_array_equal(np.asarray(from_archive[:]), np.asarray(from_folder[:]))
+
+
+def test_packing_never_overwrites_and_leaves_nothing_behind_when_it_fails(tmp_path: Path) -> None:
+    from linumpy.io.zarr import pack_zipstore
+
+    folder, archive, _ = _packed_pyramid(tmp_path)
+    before = archive.read_bytes()
+
+    with pytest.raises(FileExistsError, match="not overwritten"):
+        pack_zipstore(folder)
+    assert archive.read_bytes() == before
+
+    plain = tmp_path / "not_a_store"
+    plain.mkdir()
+    with pytest.raises(ValueError, match=r"no zarr\.json"):
+        pack_zipstore(plain)
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["not_a_store", "volume.ome.zarr", "volume.ome.zarr.zip"]
+
+
+def test_packing_leaves_out_hidden_files_of_the_folder(tmp_path: Path) -> None:
+    """A .DS_Store that a file browser put into the folder is not a key of the store."""
+    import zipfile
+
+    from linumpy.io.zarr import pack_zipstore
+
+    folder, archive, _ = _packed_pyramid(tmp_path)
+    (folder / ".DS_Store").write_bytes(b"x")
+    (folder / "0" / ".DS_Store").write_bytes(b"x")
+    again = pack_zipstore(folder, tmp_path / "again.ome.zarr.zip")
+    with zipfile.ZipFile(again) as packed, zipfile.ZipFile(archive) as first:
+        assert packed.namelist() == first.namelist()

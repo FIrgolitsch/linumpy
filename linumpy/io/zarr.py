@@ -389,7 +389,8 @@ def read_omezarr(zarr_path: Path, level: int = 0) -> tuple:
     Loads image data for *level* in the pyramid.
 
     :type zarr_path: str
-    :param zarr_path: Path of OME-zarr file to load.
+    :param zarr_path: Path of OME-zarr file to load: a folder store, or a Zarr
+        ZipStore archive (see :func:`pack_zipstore`), which is opened read-only.
     :type level: int >= 0
     :param level: The level of the pyramid to load (0 is full resolution data).
 
@@ -399,11 +400,93 @@ def read_omezarr(zarr_path: Path, level: int = 0) -> tuple:
     :return res: Voxel size of zarr array.
     """
     dataset = _read_multiscales(zarr_path)["datasets"][level]
-    vol = zarr.open_array(Path(zarr_path) / dataset["path"], mode="r")
+    vol = zarr.open_array(store=_store_of(zarr_path), path=dataset["path"], mode="r")
 
     scale = _level_values(dataset, "scale") or [1] * len(vol.shape)
 
     return vol, scale
+
+
+def _store_of(zarr_path: Path | str) -> Any:
+    """Return what zarr opens for *zarr_path*: the folder itself, or a read-only ZipStore for an archive file."""
+    path = Path(zarr_path)
+    if path.is_file():
+        return zarr.storage.ZipStore(path, mode="r")
+    return str(path)
+
+
+def pack_zipstore(store_path: Path | str, zip_path: Path | str | None = None) -> Path:
+    """Pack a Zarr folder store into one Zarr ZipStore archive.
+
+    Every file of the folder becomes one entry of the archive, under the key
+    it has in the store, written once through :class:`zarr.storage.ZipStore`
+    and stored without compression (the chunks are compressed already). The
+    archive has no top folder: ``zarr.json`` of the root is its first entry,
+    followed by the metadata of the arrays and then the chunks. zarr opens it
+    with ``zarr.storage.ZipStore(path, mode="r")``, and so do the readers of
+    this module.
+
+    A pyramid cannot be written into a ZipStore directly: a zip cannot replace
+    an entry, so every later write of ``zarr.json`` leaves a second entry of
+    the same name. Write the folder store first, then pack it.
+
+    The folder is left as it is. The archive is written beside its final
+    place and renamed when it is complete, so a run that is interrupted does
+    not leave half an archive under the final name.
+
+    :type store_path: str or Path
+    :param store_path: The folder store (Zarr version 3: ``zarr.json`` at its root).
+    :type zip_path: str or Path
+    :param zip_path: The archive to write; default: the folder's name with ``.zip`` added.
+    :return zip_path: Path of the archive.
+    :raises FileExistsError: If the archive exists; it is never overwritten.
+    """
+    import asyncio
+    import os
+    import zipfile
+
+    from zarr.buffer import default_buffer_prototype
+
+    source = Path(store_path)
+    if not (source / "zarr.json").is_file():
+        raise ValueError(f"{source} is not a Zarr version 3 folder store: it has no zarr.json.")
+    target = Path(zip_path) if zip_path is not None else source.with_name(source.name + ".zip")
+    if target.exists() or target.is_symlink():
+        raise FileExistsError(f"{target} exists and is not overwritten.")
+
+    def position(key: str) -> tuple[bool, int, str]:
+        is_metadata = key.rsplit("/", 1)[-1] == "zarr.json"
+        return (not is_metadata, key.count("/") if is_metadata else 0, key)
+
+    # Files whose name starts with a dot (.DS_Store) are not part of a Zarr version 3 store.
+    files = (path for path in source.rglob("*") if path.is_file() and not path.name.startswith("."))
+    keys = sorted((path.relative_to(source).as_posix() for path in files), key=position)
+
+    temporary = target.with_name(target.name + ".tmp")
+    temporary.unlink(missing_ok=True)
+    archive = zarr.storage.ZipStore(temporary, mode="w", compression=zipfile.ZIP_STORED)
+    buffer = default_buffer_prototype().buffer
+
+    async def copy() -> None:
+        for key in keys:
+            await archive.set(key, buffer.from_bytes((source / key).read_bytes()))
+
+    try:
+        try:
+            asyncio.run(copy())
+        finally:
+            archive.close()
+        with zipfile.ZipFile(temporary) as written:
+            names = written.namelist()
+        if names != keys:
+            raise RuntimeError(f"{target.name}: the archive holds {len(names)} entries for {len(keys)} files of the store.")
+        with temporary.open("rb") as handle:
+            os.fsync(handle.fileno())
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+    temporary.rename(target)
+    return target
 
 
 def _multiscales_of(group: zarr.Group) -> dict:
@@ -421,7 +504,7 @@ def _read_multiscales(zarr_path: Path | str) -> dict:
     voxel size. ome_zarr's ``Reader`` gives the same, at the cost of loading
     ome_zarr and dask for every script that opens a volume.
     """
-    group = zarr.open_group(str(zarr_path), mode="r")
+    group = zarr.open_group(store=_store_of(zarr_path), mode="r")
     attrs: dict[str, Any] = dict(group.attrs.asdict())
     holder: dict[str, Any] = attrs.get("ome", attrs)
     multiscales = holder.get("multiscales")
