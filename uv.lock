@@ -1734,7 +1734,7 @@ requires-dist = [
     { name = "numpy" },
     { name = "nvidia-nvcomp-cu12", marker = "extra == 'gds-cuda12'" },
     { name = "nvidia-nvcomp-cu13", marker = "extra == 'gds'" },
-    { name = "ome-zarr", git = "https://github.com/ome/ome-zarr-py.git?tag=v0.22.0" },
+    { name = "ome-zarr", git = "https://github.com/ome-zarr-py/ome-zarr-py.git?tag=v0.22.0" },
     { name = "pandas" },
     { name = "pqdm" },
     { name = "pydata-sphinx-theme", marker = "extra == 'docs'", specifier = ">=0.17" },
@@ -2750,7 +2750,7 @@ wheels = [
 [[package]]
 name = "ome-zarr"
 version = "0.22.0"
-source = { git = "https://github.com/ome/ome-zarr-py.git?tag=v0.22.0#68e69f28ef15549ac7a1a8d660c5af536f86edc1" }
+source = { git = "https://github.com/ome-zarr-py/ome-zarr-py.git?tag=v0.22.0#68e69f28ef15549ac7a1a8d660c5af536f86edc1" }
 dependencies = [
     { name = "aiohttp" },
     { name = "dask" },

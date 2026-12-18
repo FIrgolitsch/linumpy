@@ -212,7 +212,7 @@ override-dependencies = [
 # this linumpy fork) so the most recent upstream-staging work is available here.
 linum-basic = { git = "https://github.com/FIrgolitsch/Linum-BaSiC.git", branch = "upstream-staging" }
 # ome-zarr 0.22.0 is a release on GitHub (2026-12-03) that is not on PyPI, which ends at 0.21.0.
-ome-zarr = { git = "https://github.com/ome/ome-zarr-py.git", tag = "v0.22.0" }
+ome-zarr = { git = "https://github.com/ome-zarr-py/ome-zarr-py.git", tag = "v0.22.0" }
 
 [tool.pytest.ini_options]
 filterwarnings = [
