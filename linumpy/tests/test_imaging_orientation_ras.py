@@ -140,3 +140,78 @@ def test_resampling_onto_the_grid_matches_resampling_onto_the_reference_image():
     assert result.GetSpacing() == expected.GetSpacing()
     assert result.GetPixelID() == expected.GetPixelID()
     assert np.array_equal(sitk.GetArrayViewFromImage(result), sitk.GetArrayViewFromImage(expected))
+
+
+def test_affine_matrix_maps_points_as_simpleitk_does_for_rotations_about_three_axes():
+    """An Euler transform composes its rotations in SimpleITK's order, not in the order z, y, x."""
+    transform = sitk.Euler3DTransform()
+    transform.SetCenter((0.1, 0.15, 0.05))
+    transform.SetRotation(0.4, -0.5, 0.6)
+    transform.SetTranslation((0.01, -0.02, 0.03))
+    point = (0.12, 0.2, 0.07)
+
+    matrix = sitk_transform_to_affine_matrix(transform)
+
+    np.testing.assert_allclose((matrix @ [*point[::-1], 1.0])[:3], transform.TransformPoint(point)[::-1], atol=1e-12)
+
+
+def _pyramid_06(tmp_path: Path) -> Path:
+    from linumpy.io.zarr import AnalysisOmeZarrWriter
+
+    folder = tmp_path / "volume.ome.zarr"
+    volume = np.random.default_rng(0).random((20, 30, 30), dtype=np.float32)
+    writer = AnalysisOmeZarrWriter(folder, volume.shape, chunk_shape=(16, 16, 16), dtype=np.float32)
+    writer[:] = volume
+    writer.finalize([0.01, 0.01, 0.01], target_resolutions_um=[10, 25], use_gpu=False)
+    return folder
+
+
+def test_store_transform_in_an_ngff_06_store_adds_a_coordinate_system_and_the_affine_into_it(tmp_path: Path):
+    """The affine maps a point of the volume to where the registration puts it; the levels stay as they were."""
+    import json
+
+    from linumpy.io.zarr import read_omezarr_origins, read_omezarr_resolutions
+
+    folder = _pyramid_06(tmp_path)
+    before = json.loads((folder / "zarr.json").read_text())["attributes"]["ome"]["multiscales"][0]
+    transform = sitk.Euler3DTransform()
+    transform.SetCenter((0.1, 0.15, 0.05))
+    transform.SetRotation(0.1, -0.2, 0.3)
+    transform.SetTranslation((0.01, -0.02, 0.03))
+
+    store_transform_in_metadata(folder, transform)
+    store_transform_in_metadata(folder, transform)  # storing again replaces, it does not add a second one
+
+    ome = json.loads((folder / "zarr.json").read_text())["attributes"]["ome"]
+    after = ome["multiscales"][0]
+    assert ome["version"] == "0.6"
+    assert after["datasets"] == before["datasets"]
+    assert [system["name"] for system in after["coordinateSystems"]] == ["intrinsic", "ras"]
+    assert after["coordinateSystems"][1]["axes"] == before["coordinateSystems"][0]["axes"]
+    (affine,) = after["coordinateTransformations"]
+    assert affine["type"] == "affine"
+    assert affine["input"] == {"name": "intrinsic"}
+    assert affine["output"] == {"name": "ras"}
+    matrix = np.array(affine["affine"])
+    assert matrix.shape == (3, 4)
+    # SimpleITK maps a point of the target to a point of the volume (x, y, z); the stored affine goes the
+    # other way, in (z, y, x).
+    in_target = (0.12, 0.2, 0.07)
+    in_volume = transform.TransformPoint(in_target)
+    np.testing.assert_allclose(matrix @ [*in_volume[::-1], 1.0], in_target[::-1], atol=1e-12)
+
+    assert read_omezarr_resolutions(folder) == [[0.01] * 3, [0.025] * 3]
+    assert read_omezarr_origins(folder)[1] == [0.0075] * 3
+
+
+def test_store_transform_refuses_a_zarr_v3_store_older_than_ngff_06(tmp_path: Path):
+    import zarr
+
+    folder = tmp_path / "old.ome.zarr"
+    group = zarr.open_group(str(folder), mode="w", zarr_format=3)
+    axes = [{"name": name, "type": "space", "unit": "millimeter"} for name in "zyx"]
+    datasets = [{"path": "0", "coordinateTransformations": [{"type": "scale", "scale": [0.01, 0.01, 0.01]}]}]
+    group.attrs["ome"] = {"version": "0.5", "multiscales": [{"axes": axes, "datasets": datasets}]}
+
+    with pytest.raises(ValueError, match=r"older than OME-Zarr 0\.6"):
+        store_transform_in_metadata(folder, sitk.Euler3DTransform())

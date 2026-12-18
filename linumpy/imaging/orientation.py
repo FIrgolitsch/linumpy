@@ -24,6 +24,7 @@ The RAS target orientation maps:
 
 import json
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import SimpleITK as sitk
@@ -179,48 +180,44 @@ def sitk_transform_to_affine_matrix(transform: sitk.Transform) -> np.ndarray:
         4x4 affine matrix in (Z, Y, X) coordinate ordering, matching the
         OME-NGFF axis declaration used by the pipeline.
     """
-    if isinstance(transform, sitk.Euler3DTransform):
-        center = np.array(transform.GetCenter())
-        params = transform.GetParameters()
-        rx, ry, rz = params[:3]
-        translation = np.array(params[3:6])
-
-        cx, cy, cz = np.cos([rx, ry, rz])
-        sx, sy, sz = np.sin([rx, ry, rz])
-
-        rotation = np.array(
-            [
-                [cz * cy, cz * sy * sx - sz * cx, cz * sy * cx + sz * sx],
-                [sz * cy, sz * sy * sx + cz * cx, sz * sy * cx - cz * sx],
-                [-sy, cy * sx, cy * cx],
-            ]
-        )
-
-        matrix = np.eye(4)
-        matrix[:3, :3] = rotation
-        matrix[:3, 3] = translation + center - rotation @ center
-    elif isinstance(transform, sitk.AffineTransform):
-        rotation = np.array(transform.GetMatrix()).reshape(3, 3)
-        translation = np.array(transform.GetTranslation())
-        center = np.array(transform.GetCenter())
-
-        matrix = np.eye(4)
-        matrix[:3, :3] = rotation
-        matrix[:3, 3] = translation + center - rotation @ center
-    else:
+    if not isinstance(transform, (sitk.Euler3DTransform, sitk.AffineTransform)):
         raise ValueError(f"Unsupported transform type: {type(transform)}")
+    # The matrix as SimpleITK applies it: an Euler transform composes its three
+    # rotations in the order its ComputeZYX setting gives (Z, X, Y by default).
+    rotation = np.array(transform.GetMatrix()).reshape(3, 3)
+    translation = np.array(transform.GetTranslation())
+    center = np.array(transform.GetCenter())
+
+    matrix = np.eye(4)
+    matrix[:3, :3] = rotation
+    matrix[:3, 3] = translation + center - rotation @ center
 
     permute = np.array([[0, 0, 1, 0], [0, 1, 0, 0], [1, 0, 0, 0], [0, 0, 0, 1]])
     return permute @ matrix @ permute.T
 
 
-def store_transform_in_metadata(zarr_path: Path, transform: sitk.Transform) -> None:
-    """Store a transform in OME-Zarr metadata as an affine transform."""
+def store_transform_in_metadata(zarr_path: Path, transform: sitk.Transform, system: str = "ras") -> None:
+    """Store a transform in OME-Zarr metadata as an affine transform.
+
+    In an OME-Zarr 0.6 store the pyramid gets a second coordinate system,
+    *system*, and one affine that maps the coordinates of the volume into it.
+    A SimpleITK transform maps points of the registration target to points of
+    the volume, so the affine stored is its inverse. The levels and their own
+    transformations are left as they are. Storing a transform again replaces
+    the one stored for *system*.
+
+    In a Zarr version 2 store (OME-Zarr 0.4) the matrix of *transform* is put
+    in front of the transformations of every level, as before.
+
+    :raises ValueError: If the store has no pyramid, or is a Zarr version 3
+        store older than OME-Zarr 0.6, or does not have exactly the axes z, y, x.
+    """
     affine_matrix = sitk_transform_to_affine_matrix(transform)
     zattrs_path = Path(zarr_path) / ".zattrs"
 
     if not zattrs_path.exists():
-        raise FileNotFoundError(f".zattrs not found: {zarr_path}")
+        _store_affine_in_ngff06(Path(zarr_path), np.linalg.inv(affine_matrix), system)
+        return
 
     with Path(zattrs_path).open(encoding="utf-8") as handle:
         metadata = json.load(handle)
@@ -237,6 +234,38 @@ def store_transform_in_metadata(zarr_path: Path, transform: sitk.Transform) -> N
 
     with Path(zattrs_path).open("w", encoding="utf-8") as handle:
         json.dump(metadata, handle, indent=2)
+
+
+def _store_affine_in_ngff06(zarr_path: Path, matrix: np.ndarray, system: str) -> None:
+    """Add coordinate system *system* and the affine *matrix* (4x4, z y x) into it to an OME-Zarr 0.6 pyramid."""
+    import zarr
+
+    group = zarr.open_group(str(zarr_path), mode="r+")
+    attrs: dict[str, Any] = dict(group.attrs.asdict())
+    ome: dict[str, Any] = dict(attrs.get("ome") or {})
+    multiscales = list(ome.get("multiscales") or [])
+    if not multiscales:
+        raise ValueError("No multiscales entry found in metadata")
+    entry = dict(multiscales[0])
+    systems = list(entry.get("coordinateSystems") or [])
+    if not systems:
+        raise ValueError(f"{zarr_path} is older than OME-Zarr 0.6, which cannot hold an affine: write it again as 0.6.")
+    source = systems[0]
+    if len(source["axes"]) != 3:
+        raise ValueError(f"{zarr_path} has {len(source['axes'])} axes; the transform is for a volume with axes z, y, x.")
+    if source["name"] == system:
+        raise ValueError(f"The volume already lives in coordinate system {system!r}; give the target another name.")
+
+    affine = {
+        "type": "affine",
+        "affine": [[float(v) for v in row] for row in matrix[:3]],
+        "input": {"name": source["name"]},
+        "output": {"name": system},
+    }
+    entry["coordinateSystems"] = [s for s in systems if s["name"] != system] + [{"name": system, "axes": source["axes"]}]
+    kept = [t for t in entry.get("coordinateTransformations") or [] if (t.get("output") or {}).get("name") != system]
+    entry["coordinateTransformations"] = [*kept, affine]
+    group.attrs.update({"ome": {**ome, "multiscales": [entry, *multiscales[1:]]}})
 
 
 def compute_centered_grid_and_transform(
