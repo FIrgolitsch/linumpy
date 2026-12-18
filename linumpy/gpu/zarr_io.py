@@ -35,6 +35,10 @@ if TYPE_CHECKING:
 
 Backend = Literal["auto", "kvikio", "zarr-gpu"]
 
+# zarr reads, decodes and allocates in its own threads. CuPy's current device is set per thread and a
+# new thread starts on device 0, so in GPU mode zarr works on device 0 whatever device the caller chose.
+_ZARR_THREAD_DEVICE = 0
+
 
 def _kvikio_native_mode_available() -> bool:
     """Return True iff kvikio is importable and not stuck in compat mode.
@@ -113,6 +117,9 @@ def read_zarr_via_zarr_gpu(array_path: str | Path) -> Any:
     with zarr.config.enable_gpu(), zarr.config.set(extra_cfg):
         z = zarr.open_array(str(array_path), mode="r")
         dev = z[:]
+    if dev.device.id != cupy.cuda.Device().id:
+        # zarr filled the array on its own threads' device: hand it over on the caller's.
+        dev = dev.copy()
     cupy.cuda.Stream.null.synchronize()
     return dev
 
@@ -173,6 +180,10 @@ def gpu_zarr_context() -> Generator[None]:
 
     Outside this context, zarr falls back to its normal numpy-backed mode.
 
+    zarr fills these arrays on device 0 (its threads do not follow the caller's device), so the block
+    runs with device 0 as the current device, and the caller's device is restored when it ends. Bring
+    results to the host before leaving the block when another device was selected.
+
     Examples
     --------
     >>> from linumpy.gpu.zarr_io import gpu_zarr_context
@@ -188,13 +199,14 @@ def gpu_zarr_context() -> Generator[None]:
         If zarr is unavailable.
     """
     try:
+        import cupy
         import zarr
-    except ImportError as exc:  # pragma: no cover - zarr is a hard dep
-        raise RuntimeError("zarr is required for gpu_zarr_context().") from exc
+    except ImportError as exc:  # pragma: no cover - hardware-dependent
+        raise RuntimeError("cupy + zarr are required for gpu_zarr_context().") from exc
 
     from linumpy.gpu.nvcomp_zstd import gpu_zstd_config, register_nvcomp_zstd
 
     extra_cfg = gpu_zstd_config() if register_nvcomp_zstd() else {}
 
-    with zarr.config.enable_gpu(), zarr.config.set(extra_cfg):
+    with cupy.cuda.Device(_ZARR_THREAD_DEVICE), zarr.config.enable_gpu(), zarr.config.set(extra_cfg):
         yield
