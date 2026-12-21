@@ -36,7 +36,6 @@ SLICE_IDS = (45, 46, 47)
 _PROVENANCE_KEYS = (
     "scratch_dir",
     "compensate_attenuation_method",
-    "fix_illum_backend",
     "fix_illum_per_z_fit",
     "fix_illum_darkfield",
     "fix_illum_multi_gpu",

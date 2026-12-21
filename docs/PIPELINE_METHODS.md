@@ -160,22 +160,17 @@ the current script.
 $A_i = F \odot B_i + D + E_i$, where $F$ is a smooth multiplicative flat-field,
 $D$ an additive dark-field, $B_i$ a per-tile baseline, and $E_i$ a sparse
 residual. The optimisation is a reweighted $\ell_1$ problem
-(<ref_file file="/Users/frans/code/linumpy/scripts/illumination/linum_fix_illumination_3d.py" />):
+(<ref_file file="/Users/frans/code/linumpy/scripts/illumination/linum_fix_illumination_basic.py" />):
 
 $$
 \min_{F, D, B_i}\; \sum_i \|A_i - F\odot B_i - D\|_{1,w} + \lambda_F\|F\|_* + \lambda_D\|D\|_1
 $$
 
-Correction: $\hat A_i = (A_i - D)/F$. Two backends are available:
-
-- **BaSiCPy** (`fix_illum_backend='basicpy'`): the published solver
-  (Peng et al. 2017), PyTorch GPU backend.
-- **linum-basic** (`fix_illum_backend='linum-basic'`, default): an in-tree
-  reimplementation with auto-tuned regularisation
-  $\lambda_s = \mathrm{dct\_energy}(\bar D)/800$,
-  $\lambda_d = \mathrm{dct\_energy}(\bar D)/2000$, solved by inexact ALM with
-  DCT-domain soft-thresholding
-  (<ref_file file="/Users/frans/code/linumpy/scripts/illumination/linum_fix_illumination_basic.py" />).
+Correction: $\hat A_i = (A_i - D)/F$. The fit is done by linum-basic, with
+$\lambda_s = \mathrm{dct\_energy}(\bar D)/800$ and
+$\lambda_d = \mathrm{dct\_energy}(\bar D)/2000$ unless
+`fix_illum_smoothness_flatfield` sets the first, solved by inexact ALM with
+DCT-domain soft-thresholding.
 
 When `fix_illum_per_z_fit=true`, a separate flat-field is fitted per axial
 plane; otherwise one global field is applied to all planes. The dark-field is
@@ -891,7 +886,6 @@ Key defaults from `workflows/reconst_3d/nextflow.config`:
 |-----------|---------|-------|
 | `resolution` | 10 µm | 1a |
 | `fix_illum_enabled` | true | 1c |
-| `fix_illum_backend` | linum-basic | 1c |
 | `stitch_overlap_fraction` | 0.2 | 2 |
 | `stitch_blending_method` | diffusion | 2b |
 | `max_blend_refinement_px` | 10 | 2b |

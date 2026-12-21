@@ -583,7 +583,7 @@ output/
 ├── analyze_shifts/                     # Only when analyze_shifts = true
 ├── resample_mosaic_grid/
 ├── fix_focal_curvature/
-├── fix_illumination/
+├── fix_illumination_basic/
 ├── stitch_3d_with_refinement/
 ├── previews/stitched_slices/           # Only when stitch_preview = true
 ├── beam_profile_correction/
@@ -631,7 +631,7 @@ Both workflows support GPU acceleration using NVIDIA CUDA via CuPy. GPU processi
 | `preproc_rawtiles.nf` | `create_mosaic_grid` | Galvo detection, volume resize |
 | `preproc_rawtiles.nf` | `generate_aip` | Mean projection |
 | `soct_3d_reconst.nf` | `resample_mosaic_grid` | Volume resize |
-| `soct_3d_reconst.nf` | `fix_illumination` | BaSiCPy background correction (PyTorch on GPU) |
+| `soct_3d_reconst.nf` | `fix_illumination_basic` | Illumination correction with linum-basic (PyTorch on GPU) |
 | `soct_3d_reconst.nf` | `normalize` | Intensity normalization, percentile clipping |
 
 ### Usage

@@ -50,11 +50,11 @@ def test_nextflow_suggestions_use_gpu_reflects_availability():
     assert diag.results["nextflow"]["suggestions"]["params.use_gpu"] is True
 
 
-def test_handle_basic_error_missing_basicpy(capsys):
+def test_handle_basic_error_missing_linum_basic(capsys):
     diag = SystemDiagnostics()
-    diag._handle_basic_error("ModuleNotFoundError: No module named 'basicpy'")
+    diag._handle_basic_error("ModuleNotFoundError: No module named 'linum_basic'")
     out = capsys.readouterr().out
-    assert "basicpy not installed" in out
+    assert "linum-basic not installed" in out
 
 
 def test_handle_basic_error_missing_torch(capsys):

@@ -207,7 +207,7 @@ def configure_sitk() -> None:
 
 def configure_torch() -> None:
     """
-    Configure PyTorch's intra- and inter-op thread pools (used by BaSiCPy).
+    Configure PyTorch's intra- and inter-op thread pools (used by linum-basic).
 
     Call this after torch has been imported.
     """
@@ -274,7 +274,7 @@ def configure_all_libraries() -> int:
     if "dask" in sys.modules:
         configure_dask()
 
-    # Configure torch if imported (used by BaSiCPy)
+    # Configure torch if imported (used by linum-basic)
     if "torch" in sys.modules:
         configure_torch()
 

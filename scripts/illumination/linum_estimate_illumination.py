@@ -12,7 +12,7 @@ from pathlib import Path
 
 import numpy as np
 import SimpleITK as sitk
-from basicpy import BaSiC
+from linum_basic.core import BaSiC
 
 from linumpy.mosaic.grid import MosaicGrid
 
@@ -43,7 +43,9 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "--n_samples", type=int, default=512, help="Maximum number of tiles to use for the optimization. [%(default)s]"
     )
     p.add_argument("--use_log", action="store_true", help="Perform optimization and correction in log space.")
-    p.add_argument("--working_size", type=int, default=128)
+    p.add_argument(
+        "--working_size", type=int, default=128, help="Side in pixels that the tiles are resized to for the fit. [%(default)s]"
+    )
 
     return p
 
@@ -97,20 +99,22 @@ def main() -> None:
     estimate_darkfield = False
     if args.output_darkfield is not None:
         estimate_darkfield = True
-    optimizer = BaSiC(get_darkfield=estimate_darkfield, smoothness_flatfield=1)
-    optimizer.fit(np.asarray(tiles_sample))
+    # The smoothness follows from the tiles themselves (linum-basic default).
+    optimizer = BaSiC(np.asarray(tiles_sample, dtype=np.float32), estimate_darkfield=estimate_darkfield, backend="auto")
+    optimizer.working_size = args.working_size
+    optimizer.run()
 
     # Save the estimated fields (only if the profiles were estimated)
     flatfield_name = Path(args.output_flatfield).resolve()
     flatfield_name.parent.mkdir(parents=True, exist_ok=True)
-    flatfield = optimizer.flatfield
+    flatfield = optimizer.get_flatfield()
     flatfield = flatfield / flatfield.mean()  # normalization
     sitk.WriteImage(sitk.GetImageFromArray(flatfield), str(flatfield_name))
 
     if args.output_darkfield is not None:
         darkfield_name = Path(args.output_darkfield).resolve()
         darkfield_name.parent.mkdir(parents=True, exist_ok=True)
-        darkfield = optimizer.darkfield
+        darkfield = optimizer.get_darkfield()
         sitk.WriteImage(sitk.GetImageFromArray(darkfield), str(darkfield_name))
 
 

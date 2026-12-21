@@ -37,9 +37,7 @@ dependencies = [
     "SimpleITK",
     "tqdm",
     "pqdm",
-    "hyperactive",
-    "basicpy>=2.0.0,<2.1",
-    "linum-basic[viz]",
+    "linum-basic[gpu,viz]",
     "zarr>=3.4.2",
     "ome-zarr>=0.22.0",
     "napari",
@@ -143,7 +141,6 @@ docs = [
 "linum-export-manual-align" = "scripts.utils.linum_export_manual_align:main"
 "linum-extract-pyramid-levels" = "scripts.conversion.linum_extract_pyramid_levels:main"
 "linum-fix-galvo-shift-zarr" = "scripts.conversion.linum_fix_galvo_shift_zarr:main"
-"linum-fix-illumination-3d" = "scripts.illumination.linum_fix_illumination_3d:main"
 "linum-fix-illumination-basic" = "scripts.illumination.linum_fix_illumination_basic:main"
 "linum-generate-mosaic-aips" = "scripts.mosaic.linum_generate_mosaic_aips:main"
 "linum-generate-pipeline-report" = "scripts.analysis.linum_generate_pipeline_report:main"
@@ -190,26 +187,6 @@ dev = [
     "pandas-stubs~=3.1.2",
     "scipy-stubs>=1.17.1.4",
     "networkx-stubs>=0.0.1",
-]
-
-[tool.uv]
-# BaSiCPy is the second illumination backend (fix_illum_backend = 'basicpy'); the pipeline's
-# default is linum-basic. BaSiCPy 2.0.0 and what it needs hold the resolver back in three places:
-# - basicpy declares scipy<1.13, which caps numpy at 1.x. The override lifts both.
-# - hyperactive 4.8.0, which basicpy imports for its autotune, and gradient-free-optimizers 1.13.0,
-#   which hyperactive needs, both declare pandas<3.0.0. The override lifts it for these two packages
-#   only; linumpy never calls the autotune.
-# - torch comes in through basicpy. The constraint names the lowest release the illumination fit
-#   was compared on.
-# linum-basic comes from the upstream-staging branch of the fork; uv.lock pins the commit.
-constraint-dependencies = [
-    "torch>=2.16.0",
-]
-override-dependencies = [
-    "scipy",
-    "numpy",
-    { package = { name = "hyperactive" }, dependencies = ["pandas>=3"] },
-    { package = { name = "gradient-free-optimizers" }, dependencies = ["pandas>=3"] },
 ]
 
 [tool.uv.sources]
@@ -273,7 +250,6 @@ convention = "numpy"
 [tool.ruff.lint.per-file-ignores]
 # These scripts must import linumpy.config.threads (or preload CUDA libs)
 # before any other imports, so E402 is unavoidable.
-"scripts/linum_fix_illumination_3d.py" = ["E402"]
 "scripts/linum_fix_illumination_basic.py" = ["E402"]
 "scripts/linum_basic_preview.py" = ["E402"]
 "scripts/linum_sweep_illumination.py" = ["E402"]

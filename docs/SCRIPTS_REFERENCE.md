@@ -175,16 +175,6 @@ read. Use it for a grid on slow storage.
 
 ## Preprocessing
 
-### linum-fix-illumination-3d
-
-Correct illumination inhomogeneity using BaSiC algorithm.
-
-```bash
-linum-fix-illumination-3d <input.ome.zarr> <output.ome.zarr> \
-    --n_processes <n> \
-    --percentile_max <pmax>
-```
-
 ### linum-detect-focal-curvature
 
 Detect and correct focal plane curvature in a 3D mosaic.

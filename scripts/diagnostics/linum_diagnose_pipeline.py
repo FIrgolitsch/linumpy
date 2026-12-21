@@ -4,7 +4,7 @@ Diagnostic script for linumpy 3D reconstruction pipeline performance.
 
 This script checks the server configuration to identify bottlenecks:
 - CPU core detection and thread configuration
-- GPU availability and CUDA setup (CuPy for linumpy GPU ops; PyTorch for BaSiCPy)
+- GPU availability and CUDA setup (CuPy for linumpy GPU ops; PyTorch for linum-basic)
 - Memory availability
 - Nextflow parameter recommendations
 - Performance baseline tests

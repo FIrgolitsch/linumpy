@@ -144,7 +144,6 @@ nextflow_pipeline {
                 resolution = -1
                 fix_curvature_enabled = false
                 fix_illum_enabled = true
-                fix_illum_backend = 'linum-basic'
                 stitch_global_transform = false
                 detect_rehoming = false
                 analyze_shifts = false
@@ -166,8 +165,6 @@ nextflow_pipeline {
             def tasks = workflow.trace.tasks()
             // linum-basic backend should use fix_illumination_basic process
             assert tasks.any { it.name =~ /fix_illumination_basic/ }
-            // BaSiCPy process should NOT have run (fix_illumination without _basic suffix)
-            assert !tasks.any { it.name =~ /fix_illumination/ && !(it.name =~ /fix_illumination_basic/) }
             // Core stages still ran
             assert tasks.any { it.name =~ /stitch_3d_with_refinement/ }
             assert tasks.any { it.name =~ /normalize/ }
@@ -186,7 +183,6 @@ nextflow_pipeline {
                 fix_curvature_enabled = true
                 fix_curvature_before_illum = false
                 fix_illum_enabled = true
-                fix_illum_backend = 'linum-basic'
                 stitch_global_transform = false
                 detect_rehoming = false
                 analyze_shifts = false
@@ -238,7 +234,6 @@ nextflow_pipeline {
                 fix_curvature_enabled = true
                 fix_curvature_before_illum = true
                 fix_illum_enabled = true
-                fix_illum_backend = 'linum-basic'
                 stitch_global_transform = false
                 detect_rehoming = false
                 analyze_shifts = false
@@ -275,47 +270,6 @@ nextflow_pipeline {
             assert staged(/mosaic_grid_z\d+_focal_fix\.ome\.zarr/).any { it ==~ /mosaic_grid_z\d+\.ome\.zarr/ }
             assert staged(/mosaic_grid_z\d+_illum_fix\.ome\.zarr/).any { it ==~ /mosaic_grid_z\d+_focal_fix\.ome\.zarr/ }
             assert tasks.any { it.name =~ /stitch_3d_with_refinement/ }
-        }
-    }
-
-    test("Should run illumination correction with basicpy backend in stub mode") {
-        options "-stub"
-
-        when {
-            params {
-                input = "${projectDir}/workflows/reconst_3d/tests/data"
-                output = "${outputDir}"
-                use_gpu = false
-                resolution = -1
-                fix_curvature_enabled = false
-                fix_illum_enabled = true
-                fix_illum_backend = 'basicpy'
-                stitch_global_transform = false
-                detect_rehoming = false
-                analyze_shifts = false
-                stitch_preview = false
-                common_space_preview = false
-                interpolate_missing_slices = false
-                export_manual_align = false
-                refine_manual_transforms = false
-                auto_exclude_enabled = false
-                correct_bias_field = false
-                align_to_ras_enabled = false
-                apply_pairwise_transforms = true
-                processes = 2
-            }
-        }
-
-        then {
-            assert workflow.success
-            def tasks = workflow.trace.tasks()
-            // basicpy backend should use fix_illumination process (not fix_illumination_basic)
-            assert tasks.any { it.name =~ /fix_illumination/ && !(it.name =~ /fix_illumination_basic/) }
-            // linum-basic process should NOT have run
-            assert !tasks.any { it.name =~ /fix_illumination_basic/ }
-            // Core stages still ran
-            assert tasks.any { it.name =~ /stitch_3d_with_refinement/ }
-            assert tasks.any { it.name =~ /normalize/ }
         }
     }
 

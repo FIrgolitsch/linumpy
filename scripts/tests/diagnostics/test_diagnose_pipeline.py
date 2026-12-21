@@ -3,7 +3,7 @@
 
 The script is loaded via :mod:`importlib` so we can test its pure-Python
 helper functions and gate-check/aggregation logic without depending on real
-hardware (GPU, Nextflow, BaSiCPy) or subprocess calls (see
+hardware (GPU, Nextflow, PyTorch) or subprocess calls (see
 ``scripts/tests/stitching/test_align_to_ras.py`` for the established pattern).
 
 These tests lock CURRENT behavior (terminal-width fallback, Nextflow
@@ -98,11 +98,11 @@ def test_nextflow_suggestions_use_gpu_reflects_availability(mod):
 # ---------------------------------------------------------------------------
 
 
-def test_handle_basic_error_missing_basicpy(mod, capsys):
+def test_handle_basic_error_missing_linum_basic(mod, capsys):
     diag = mod.SystemDiagnostics()
-    diag._handle_basic_error("ModuleNotFoundError: No module named 'basicpy'")
+    diag._handle_basic_error("ModuleNotFoundError: No module named 'linum_basic'")
     out = capsys.readouterr().out
-    assert "basicpy not installed" in out
+    assert "linum-basic not installed" in out
 
 
 def test_handle_basic_error_missing_torch(mod, capsys):

@@ -62,20 +62,11 @@ linum-diagnose-pipeline --benchmark
 
 ---
 
-## BaSiCPy (fix_illumination)
+## linum-basic (illumination and focal curvature)
 
-The `fix_illumination` step uses BaSiCPy 2.x, which now ships with a
-**PyTorch backend** (no JAX). BaSiCPy will use a CUDA-enabled PyTorch wheel
-automatically when one is installed; otherwise it runs on CPU.
-
-If you only need linumpy's CuPy paths (resampling, FFT, morphology, N4),
-no extra steps beyond `pip install 'linumpy[gpu]'` are required. To enable
-GPU acceleration of BaSiCPy as well, install a CUDA build of PyTorch:
-
-```bash
-# Pick the index URL that matches your CUDA toolkit
-uv pip install torch --index-url https://download.pytorch.org/whl/cu121
-```
+The `fix_illumination_basic` and `fix_focal_curvature` steps fit their fields
+with linum-basic. It runs on the GPU through PyTorch, which comes with the
+`gpu` extra that linumpy depends on; without a CUDA device it runs on the CPU.
 
 Verify:
 
@@ -98,7 +89,8 @@ separate `_gpu.py` variant is needed.
 | `linum-create-mosaic-grid-3d` | Volume resize | 5-12x |
 | `linum-resample-mosaic-grid` | Volume resize | 5-12x |
 | `linum-normalize-intensities-per-slice` | Gaussian filter, Otsu threshold | 4-10x |
-| `linum-fix-illumination-3d` | BaSiCPy via PyTorch/CUDA | 2-5x |
+| `linum-fix-illumination-basic` | linum-basic via PyTorch/CUDA | varies |
+| `linum-detect-focal-curvature` | Interface detection, curvature fit, A-line shift | varies |
 | `linum-assess-slice-quality` | SSIM, morphology | 3-8x |
 | `linum-aip-png` | Mean projection | ≤1x |
 | `linum-generate-mosaic-aips` | Mean projection | ≤1x |
@@ -208,9 +200,9 @@ python -c "import cupy; print(cupy.cuda.runtime.getDeviceCount())"
 linum-gpu-info
 ```
 
-### BaSiCPy / PyTorch CUDA Issues
+### PyTorch CUDA Issues
 
-If `linum-fix-illumination-3d` falls back to CPU unexpectedly, verify the
+If `linum-fix-illumination-basic` falls back to CPU unexpectedly, verify the
 PyTorch CUDA build is installed and visible:
 
 ```bash
@@ -218,8 +210,8 @@ python -c "import torch; print(torch.cuda.is_available(), torch.cuda.get_device_
 linum-diagnose-pipeline --debug-cuda
 ```
 
-Reinstall PyTorch from the matching CUDA index URL (see the BaSiCPy section
-above) if `torch.cuda.is_available()` returns `False`.
+Reinstall PyTorch from the matching CUDA index URL (see
+https://pytorch.org) if `torch.cuda.is_available()` returns `False`.
 
 ### Out of Memory
 
@@ -248,12 +240,13 @@ Actual benchmarks on NVIDIA RTX A6000 (48GB):
 
 ```python
 from linumpy.gpu import (
-    GPU_AVAILABLE,      # bool: Is GPU available?
-    CUPY_AVAILABLE,     # bool: Is CuPy installed?
-    GPU_DEVICE_NAME,    # str: GPU name
-    GPU_MEMORY_GB,      # float: GPU memory in GB
-    to_gpu, to_cpu,     # Transfer functions
-    print_gpu_info,     # Print info
+    GPU_AVAILABLE,  # bool: Is GPU available?
+    CUPY_AVAILABLE,  # bool: Is CuPy installed?
+    GPU_DEVICE_NAME,  # str: GPU name
+    GPU_MEMORY_GB,  # float: GPU memory in GB
+    to_gpu,
+    to_cpu,  # Transfer functions
+    print_gpu_info,  # Print info
 )
 
 # Submodules

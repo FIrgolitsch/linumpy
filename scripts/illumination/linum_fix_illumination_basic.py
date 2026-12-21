@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Fix lateral illumination inhomogeneities of a 3D mosaic grid with linum-basic.
 
-This is an alternative to ``linum_fix_illumination_3d.py`` that uses the
-``linum-basic`` reimplementation of the BaSiC shading-correction algorithm
-instead of BaSiCPy. It operates on a mosaic-grid OME-Zarr (Z, Y, X) whose tiles
+Uses the ``linum-basic`` implementation of the BaSiC shading-correction
+algorithm. It operates on a mosaic-grid OME-Zarr (Z, Y, X) whose tiles
 are laid out on a regular grid, fits a BaSiC flat-/dark-field model and writes
 the corrected volume back as OME-Zarr.
 

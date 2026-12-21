@@ -42,7 +42,7 @@ workflow {
     def subject_name = Helpers.resolveSubjectName(inputDir, params.subject_name)
 
     def resLabel   = params.resolution > 0 ? "${params.resolution} µm/px" : 'skip'
-    def illumLabel = params.fix_illum_enabled ? "${params.fix_illum_backend}" : 'disabled'
+    def illumLabel = params.fix_illum_enabled ? 'linum-basic' : 'disabled'
     def rehomLabel = params.detect_rehoming
         ? (params.tile_fov_mm ? "enabled (tile_fov=${params.tile_fov_mm} mm)" : 'enabled')
         : 'disabled'
@@ -214,13 +214,9 @@ workflow {
     illum_input = roll_first ? fix_focal_curvature(resampled) : resampled
     illum_corrected = illum_input
     if (params.fix_illum_enabled) {
-        if (params.fix_illum_backend == 'linum-basic') {
-            fix_illumination_basic(illum_input)
-            illum_corrected = fix_illumination_basic.out.corrected
-            report_illum = fix_illumination_basic.out.diagnostics.mix(fix_illumination_basic.out.figures.flatten())
-        } else {
-            illum_corrected = fix_illumination(illum_input)
-        }
+        fix_illumination_basic(illum_input)
+        illum_corrected = fix_illumination_basic.out.corrected
+        report_illum = fix_illumination_basic.out.diagnostics.mix(fix_illumination_basic.out.figures.flatten())
     }
 
     illum_fixed = (params.fix_curvature_enabled && !roll_first) ? fix_focal_curvature(illum_corrected) : illum_corrected
@@ -771,40 +767,6 @@ process fix_focal_curvature {
     stub:
     """
     mkdir -p mosaic_grid_z${slice_id}_focal_fix.ome.zarr
-    """
-}
-
-process fix_illumination {
-    cpus params.processes
-
-    input:
-    tuple val(slice_id), path(mosaic_grid)
-
-    output:
-    tuple val(slice_id), path("mosaic_grid_z${slice_id}_illum_fix.ome.zarr")
-
-    script:
-    def gpu_flag = params.use_gpu ? "--use_gpu" : "--no-use_gpu"
-    def darkfield_flag = params.fix_illum_darkfield ? "--use_darkfield" : "--no-use_darkfield"
-    def tile_fov_flag = params.tile_fov_mm != null ? "--tile_fov_mm ${params.tile_fov_mm}" : ""
-    def per_z_fit_flag = params.fix_illum_per_z_fit ? "--per_z_fit" : "--no-per_z_fit"
-    def smoothness_flatfield_flag = params.fix_illum_smoothness_flatfield != null ? "--smoothness_flatfield ${params.fix_illum_smoothness_flatfield}" : ""
-    """
-    linum-fix-illumination-3d ${mosaic_grid} "mosaic_grid_z${slice_id}_illum_fix.ome.zarr" \
-        --n_processes ${params.processes} \
-        --percentile_max ${params.clip_percentile_upper} ${gpu_flag} --n_levels 0 \
-        --fit_max_samples ${params.fix_illum_fit_max_samples} \
-        --max_iterations ${params.fix_illum_max_iterations} \
-        --darkfield_percentile ${params.fix_illum_darkfield_percentile} \
-        ${smoothness_flatfield_flag} \
-        ${tile_fov_flag} \
-        ${darkfield_flag} \
-        ${per_z_fit_flag}
-    """
-
-    stub:
-    """
-    mkdir -p mosaic_grid_z${slice_id}_illum_fix.ome.zarr
     """
 }
 

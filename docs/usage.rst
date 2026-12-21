@@ -16,7 +16,7 @@ Installation
    # Or with pip in an existing environment
    pip install -e .
 
-For GPU acceleration (CuPy, plus optional PyTorch for BaSiCPy), install the matching CUDA extra:
+For GPU acceleration (CuPy, plus PyTorch for linum-basic), install the matching CUDA extra:
 
 .. code-block:: bash
 

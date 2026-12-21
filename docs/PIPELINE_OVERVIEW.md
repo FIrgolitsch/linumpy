@@ -170,7 +170,7 @@ resample_mosaic_grid
 #### 2. Illumination Correction (Optional)
 
 ```
-fix_illumination
+fix_illumination_basic
 ```
 - Compensates for XY illumination inhomogeneity
 - Uses BaSiC on resampled camera tiles (before focal-curvature correction)
@@ -452,7 +452,7 @@ and shift each A-line so that $z'(y, x) = z - (\hat{z}_0(y, x) - \min \hat{z}_0)
 $$
 \min_{F, D, B_i} \quad \sum_i \| A_i - (F \odot B_i + D)\|_1 + \lambda_F \|F\|_* + \lambda_D \|D\|_1
 $$
-where $F$ is the flat-field (smooth, nuclear-norm regularised), $D$ is the dark-field, and $B_i$ is the per-tile baseline. Each tile is then corrected as $\hat{B}_i = (A_i - D) / F$. BaSiCPy 2.x runs this on the GPU via its PyTorch backend when a CUDA build of PyTorch is available.
+where $F$ is the flat-field (smooth, nuclear-norm regularised), $D$ is the dark-field, and $B_i$ is the per-tile baseline. Each tile is then corrected as $\hat{B}_i = (A_i - D) / F$. linum-basic runs this on the GPU via its PyTorch backend when a CUDA build of PyTorch is available.
 
 ---
 
@@ -639,7 +639,7 @@ Both pipelines support optional GPU acceleration using NVIDIA CUDA via CuPy. GPU
 | Preprocessing | `create_mosaic_grid` | Galvo detection, volume resize |
 | Preprocessing | `generate_aip` | Mean projection |
 | 3D Reconstruction | `resample_mosaic_grid` | Volume resize |
-| 3D Reconstruction | `fix_illumination` | BaSiCPy background correction (PyTorch on GPU) |
+| 3D Reconstruction | `fix_illumination_basic` | Illumination correction with linum-basic (PyTorch on GPU) |
 | 3D Reconstruction | `normalize` | Intensity normalization, percentile clipping |
 
 ### Running with GPU
@@ -832,7 +832,7 @@ output/
 │   └── readme.txt                    # Pipeline parameters
 ├── analyze_shifts/                   # Shifts analysis report and drift plots (when analyze_shifts = true)
 ├── resample_mosaic_grid/             # Resampled mosaics (if enabled)
-├── fix_illumination/                 # Illumination-corrected mosaics
+├── fix_illumination_basic/                 # Illumination-corrected mosaics
 ├── fix_focal_curvature/              # Curvature-corrected mosaics
 ├── stitch_3d_with_refinement/        # Stitched 3D slices
 ├── previews/stitched_slices/         # Stitch previews (when stitch_preview = true)

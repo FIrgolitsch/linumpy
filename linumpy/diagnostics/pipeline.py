@@ -259,7 +259,7 @@ class SystemDiagnostics:
         packages = [
             ("numpy", "numpy"),
             ("scipy", "scipy"),
-            ("basicpy", "basicpy"),
+            ("linum-basic", "linum_basic"),
             ("torch", "torch"),
             ("pqdm", "pqdm"),
             ("dask", "dask"),
@@ -277,7 +277,7 @@ class SystemDiagnostics:
             except ImportError:
                 print(f"  ❌ {name}: NOT INSTALLED")
                 self.results["python"][name] = None
-                if name in ["basicpy", "pqdm"]:
+                if name in ["linum-basic", "pqdm"]:
                     self.results["issues"].append(f"{name} not installed - required for pipeline")
 
         # Check numpy BLAS backend
@@ -363,7 +363,7 @@ class SystemDiagnostics:
             self._run_gpu_benchmark()
 
     def _run_basic_benchmark(self) -> None:
-        """Run BaSiC benchmark (BaSiCPy 2.0+ uses PyTorch backend)."""
+        """Run the BaSiC benchmark (linum-basic with its PyTorch backend)."""
         benchmark_code = """
 import sys
 import time
@@ -377,12 +377,11 @@ try:
     if has_cuda:
         print(f"DEBUG_TORCH_DEVICE:{torch.cuda.get_device_name(0)}")
 
-    from basicpy import BaSiC
+    from linum_basic.core import BaSiC
     tiles = np.random.rand(16, 256, 256).astype(np.float32) * 1000
 
     start = time.perf_counter()
-    optimizer = BaSiC(get_darkfield=False, max_iterations=100)
-    optimizer.fit(tiles)
+    BaSiC(tiles, backend="torch" if has_cuda else "numpy", device="cuda" if has_cuda else None).run()
     elapsed = time.perf_counter() - start
 
     print(f"SUCCESS:{elapsed:.2f}:{mode}")
@@ -441,9 +440,9 @@ except Exception as e:
         """Handle BaSiC benchmark errors with specific guidance."""
         error_lower = error_out.lower()
 
-        if "no module named 'basicpy'" in error_lower:
-            print("  ❌ BaSiC failed: basicpy not installed")
-            print("     Install: pip install basicpy")
+        if "no module named 'linum_basic'" in error_lower:
+            print("  ❌ BaSiC failed: linum-basic not installed")
+            print("     Install: uv sync --locked (linum-basic comes from its git repository)")
         elif "no module named 'torch'" in error_lower:
             print("  ❌ BaSiC failed: PyTorch not installed")
             print("     Install: pip install torch")
@@ -576,7 +575,7 @@ except Exception as e:
                 if versioned_files:
                     print(f"  nvidia/{dir_name}/lib: {', '.join(sorted(versioned_files)[:4])}")
 
-        # PyTorch CUDA availability (BaSiCPy / fix_illumination uses the PyTorch backend)
+        # PyTorch CUDA availability (the illumination and curvature fits use the PyTorch backend)
         print_subheader("PyTorch CUDA")
         try:
             import torch  # type: ignore[import-not-found]
@@ -587,10 +586,10 @@ except Exception as e:
                 for i in range(torch.cuda.device_count()):
                     print(f"    [{i}] {torch.cuda.get_device_name(i)}")
             else:
-                print("  ℹ️  Install a CUDA build of PyTorch to enable BaSiCPy GPU acceleration.")
-                print("     See docs/GPU_ACCELERATION.md (BaSiCPy section).")
+                print("  ℹ️  Install a CUDA build of PyTorch to run the illumination and curvature fits on the GPU.")
+                print("     See docs/GPU_ACCELERATION.md (linum-basic section).")
         except ImportError:
-            print("  torch not installed (BaSiCPy will run on CPU)")
+            print("  torch not installed (the BaSiC fits run on the CPU)")
 
     def generate_report(self) -> Any:
         """Generate summary report with recommendations."""
