@@ -8,6 +8,7 @@ from scripts.analysis.linum_detect_focal_curvature import (
     _apply_subvoxel_shift,
     fit_curvature,
     interface_in_tiles,
+    refine_on_overlaps,
     tiles_with_surface,
 )
 
@@ -83,6 +84,43 @@ def test_tiles_without_a_surface_are_left_out():
     at_the_end = np.clip(_tiles(_bowl(), 4, rng) + 42, None, N_PLANES - 1)
     usable = tiles_with_surface(np.concatenate([surface, water, constant, above_window, at_the_end]), N_PLANES, margin=4)
     np.testing.assert_array_equal(usable, [True] * 4 + [False] * 16)
+
+
+def _overlapping_tiles(optics: np.ndarray, n: int, step: int, rng: np.random.Generator) -> np.ndarray:
+    """Tiles of one uneven tissue surface seen through ``optics``, with ``step`` pixels between their origins."""
+    size = optics.shape[0]
+    length = step * (n - 1) + size
+    y, x = np.meshgrid(np.arange(length), np.arange(length), indexing="ij")
+    tissue = 25 + 3.0 * np.sin(y / 23.0 + 1.0) * np.cos(x / 31.0) + 2.0 * np.sin(x / 17.0)
+    cut = [[tissue[i * step :, j * step :][:size, :size] for j in range(n)] for i in range(n)]
+    return np.array(cut) + optics + rng.normal(0, 0.1, size=(n, n, size, size))
+
+
+@pytest.mark.parametrize("overlap", [0.2, 0.24])
+def test_overlaps_correct_a_wrong_tilt_and_bend(overlap):
+    """The true overlap is 0.2; a value that is a little off has to do as well."""
+    size = 50
+    optics = _bowl(size=size, tilt=4.0, sag=1.0)
+    tiles = _overlapping_tiles(optics, 9, 40, np.random.default_rng(5))
+    place = np.linspace(-0.5, 0.5, size)
+    wrong = optics + 1.5 * place[:, None] - 0.8 * place[None, :] + 2.0 * place[:, None] ** 2 + 1.0 * place[None, :] ** 2
+
+    refined = refine_on_overlaps(tiles, np.ones((9, 9), dtype=bool), wrong, overlap)
+
+    def error(shape: np.ndarray) -> float:
+        difference = shape - optics
+        return float(np.sqrt(np.mean((difference - difference.mean()) ** 2)))
+
+    assert error(wrong) > 0.45
+    assert error(refined) < 0.06
+
+
+def test_shape_is_kept_without_enough_overlaps():
+    optics = _bowl(size=50)
+    tiles = _overlapping_tiles(optics, 6, 40, np.random.default_rng(6))
+    usable = np.zeros((6, 6), dtype=bool)
+    usable[::2, ::2] = True
+    np.testing.assert_array_equal(refine_on_overlaps(tiles, usable, optics, overlap=0.2), optics)
 
 
 def test_shape_is_found_when_most_tiles_have_no_surface():

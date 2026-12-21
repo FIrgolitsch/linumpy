@@ -185,6 +185,7 @@ linum-detect-focal-curvature <input.ome.zarr> <output.ome.zarr> \
     [--smoothness <w>] \
     [--sigma_xy <px>] \
     [--sigma_z <planes>] \
+    [--overlap_fraction <f>] \
     [--use_log] \
     [--use_gpu] \
     [--verbose]

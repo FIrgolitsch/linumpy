@@ -139,23 +139,31 @@ Tiles without a surface in the window (water, tissue that starts above the
 window) are left out. The others are brought to one common depth $d$, because
 curvature shifts every depth by the same amount while the fit multiplies. The
 mean tilt $T(y,x)$ of these tiles is taken out, a smooth "flatfield" $F(y,x)$ is
-fitted to the rest with linum-basic (`fix_curvature_smoothness`, default 3), and
-the per-A-line correction is
+fitted to the rest with linum-basic (`fix_curvature_smoothness`, default 3).
+
+This shape still holds the mean shape of the tissue surface, which is not flat.
+In the overlap of two tiles the tissue is the same, so a depth difference there
+comes from the optics alone: for tiles $s$ pixels apart it is $f(y) - f(y-s)$.
+Its mean over the overlap gives the slope of $f$, its change across the overlap
+the bend. With the median of these differences over all pairs of neighbours, a
+plane and a parabola along each axis, $P(y,x)$, bring both to the measured values
+(nominal overlap from `stitch_overlap_fraction`). The per-A-line correction is
 
 $$
-\text{corr}(y,x) = T(y,x) + (F(y,x) - 1)\,d,\qquad
+\text{corr}(y,x) = T(y,x) + (F(y,x) - 1)\,d + P(y,x),\qquad
 I'(z, y, x) = I\bigl(z + \text{corr}(y,x),\; y,\; x\bigr)
 $$
 
 implemented as a sub-voxel shift with linear interpolation between adjacent
 planes; beyond either end of the window the outermost plane is repeated
-(<ref_snippet file="/Users/frans/code/linumpy/scripts/analysis/linum_detect_focal_curvature.py" lines="197-210" />).
+(<ref_snippet file="/Users/frans/code/linumpy/scripts/analysis/linum_detect_focal_curvature.py" lines="291-304" />).
 The smoothness was chosen on 276 slabs of five brains: of the weights 0.3, 1, 3
 and 10, a weight of 3 left the flattest surface.
-Against the surface in raw tiles at full resolution (10 slabs of two brains), a
-smoothing of 1 plane adds about 3 µm of curvature where 2 planes added 4.5 µm.
-The tilt is taken out because the fit is a sum of cosines, which bend a tilted
-tile back at its edges, by 3 µm at the outermost pixel.
+A smoothing in depth of 2 planes instead of 1 adds curvature that is not there.
+The tilt is taken out before the fit because the fit is a sum of cosines, which
+bend a tilted tile back at its edges.
+On 276 slabs of five brains the depth step left in the overlaps is 0.1 to 0.7 µm
+(median per brain and axis); without the step on the overlaps it is 0.5 to 3.6 µm.
 With fewer than five usable tiles the mosaic is written without a correction.
 A quadratic surface $\hat z_0 = a + by + cx + dy^2 + exy + fx^2$ is also
 available in `linumpy/geometry/interface.py:fit_interface` but is not used by

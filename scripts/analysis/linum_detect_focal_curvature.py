@@ -4,8 +4,9 @@
 
 The script estimates a per-tile water-tissue interface, fits a smooth
 flat-field with linum-basic to recover the systematic focal-plane curvature from
-the tiles that show a surface, then applies a sub-voxel shift along Z to each
-A-line. The shift is vectorised via ``take_along_axis`` with linear interpolation between the
+the tiles that show a surface, takes its tilt and bend from the overlaps between
+tiles, then applies a sub-voxel shift along Z to each A-line. The shift is
+vectorised via ``take_along_axis`` with linear interpolation between the
 neighbouring depth indices, so a fractional correction map is preserved
 instead of being truncated to integer voxels.
 """
@@ -33,6 +34,11 @@ MIN_TILE_SPREAD = 0.2
 MIN_TILES = 5
 # Planes at either end of the window in which a surface does not count.
 WINDOW_MARGIN = 4.0
+# Comparison of two tiles in their overlap: pixels left out at the tile edges, and depth differences in planes.
+EDGE_PIXELS = 2
+MAX_OVERLAP_DEVIATION = 1.5
+MAX_OVERLAP_OUTLIER = 5.0
+MIN_PAIRS = 5
 
 
 def _build_arg_parser() -> argparse.ArgumentParser:
@@ -54,6 +60,13 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         type=float,
         default=DEFAULT_SMOOTHNESS,
         help="Smoothness weight of the curvature fit (linum-basic ``l_s``). Higher = smoother [%(default)s].",
+    )
+    p.add_argument(
+        "--overlap_fraction",
+        type=float,
+        default=0.2,
+        help="Fraction of a tile shared with its neighbour. The tilt and the bend of the curvature are\n"
+        "taken from the depth steps in the overlaps [%(default)s].",
     )
     p.add_argument("--use_log", action="store_true", help="Apply log transform before gradient detection")
     p.add_argument(
@@ -194,6 +207,87 @@ def fit_curvature(interface_tiles: np.ndarray, n_planes: int, smoothness: float,
     return tilt + (model.run().get_flatfield() - 1.0) * FIT_DEPTH
 
 
+def _overlap_error(
+    tiles: np.ndarray, usable: np.ndarray, shape: np.ndarray, step: int
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """Depth step that ``shape`` leaves between neighbouring tiles, against the place in the overlap along axis 0.
+
+    Parameters
+    ----------
+    tiles : numpy.ndarray, shape (R, C, H, W)
+        Interface depth of the tiles in planes; neighbours along the first axis overlap along the third.
+    usable : numpy.ndarray of bool, shape (R, C)
+        Tiles that show a surface.
+    shape : numpy.ndarray, shape (H, W)
+        Shape of the optics to test, in planes.
+    step : int
+        Distance between the origins of two neighbours, in pixels.
+
+    Returns
+    -------
+    tuple of numpy.ndarray or None
+        Rows of the first tile in the overlap, and the median step on each of them in planes.
+        None when fewer than ``MIN_PAIRS`` pairs can be compared.
+    """
+    inside = slice(EDGE_PIXELS, -EDGE_PIXELS)
+    rows = np.arange(step + EDGE_PIXELS, tiles.shape[2] - EDGE_PIXELS)
+    if rows.size < 3:
+        return None
+    expected = (shape[rows] - shape[rows - step])[:, inside]
+    found = []
+    for i, j in zip(*np.nonzero(usable[:-1] & usable[1:]), strict=True):
+        difference = (tiles[i, j][rows] - tiles[i + 1, j][rows - step])[:, inside] - expected
+        level = np.median(difference)
+        away = np.abs(difference - level)
+        if np.median(away) < MAX_OVERLAP_DEVIATION:
+            found.append(np.nanmean(np.where(away > MAX_OVERLAP_OUTLIER, np.nan, difference), axis=1))
+    return (rows, np.nanmedian(found, axis=0)) if len(found) >= MIN_PAIRS else None
+
+
+def refine_on_overlaps(tiles: np.ndarray, usable: np.ndarray, shape: np.ndarray, overlap: float) -> np.ndarray:
+    """Take the tilt and the bend of the shape from the overlaps between tiles.
+
+    The mean surface of the tiles is the shape of the optics plus the mean
+    shape of the tissue, which is not flat. In an overlap two tiles see the
+    same tissue, so what differs there comes from the optics alone: with tiles
+    ``d`` pixels apart the depth differs by ``f(y) - f(y - d)``. Its mean gives
+    the slope of ``f`` and its change across the overlap the bend.
+
+    Parameters
+    ----------
+    tiles : numpy.ndarray, shape (R, C, H, W)
+        Interface depth of every tile in planes, on the grid of the mosaic.
+    usable : numpy.ndarray of bool, shape (R, C)
+        Tiles that show a surface.
+    shape : numpy.ndarray, shape (H, W)
+        Shape fitted to the tiles, in planes.
+    overlap : float
+        Fraction of a tile shared with its neighbour. An approximate value is enough: tissue
+        that does not match exactly has no preferred slope.
+
+    Returns
+    -------
+    numpy.ndarray, shape (H, W)
+        The shape with its tilt and bend along both axes corrected.
+    """
+    refined = shape.copy()
+    for turned in (False, True):
+        grid = tiles.transpose(1, 0, 3, 2) if turned else tiles
+        size = grid.shape[2]
+        step = round(size * (1.0 - overlap))
+        measured = _overlap_error(grid, usable.T if turned else usable, shape.T if turned else shape, step)
+        if measured is None:
+            print(f"Too few overlaps to check the shape along the {'columns' if turned else 'rows'}.")
+            continue
+        rows, error = measured
+        place = np.arange(size) - (size - 1) / 2.0
+        # For f = a y + b y^2 the step is a d + 2 b d (y - d / 2).
+        change, mean = np.polyfit(rows - (size - 1) / 2.0 - step / 2.0, error, 1)
+        profile = place * mean / step + place**2 * change / (2.0 * step)
+        refined += profile[None, :] if turned else profile[:, None]
+    return refined
+
+
 def _apply_subvoxel_shift(tile_xp: Any, corr_xp: Any, z_arange: Any, nz_full: int, xp: Any) -> Any:
     """Sub-voxel shift of each A-line along axis 0 with linear interpolation.
 
@@ -246,6 +340,9 @@ def main() -> None:
     if usable.sum() >= MIN_TILES:
         # Fractional correction; kept as float for the sub-voxel shift.
         corr = fit_curvature(interface_tiles[usable], nz_full, args.smoothness, use_gpu=use_gpu)
+        grid = interface_tiles.reshape(n_tiles_y, n_tiles_x, tile_y, tile_x)
+        corr = refine_on_overlaps(grid, usable.reshape(n_tiles_y, n_tiles_x), corr, args.overlap_fraction)
+        corr -= corr.mean()
     else:
         print("WARNING: too few tiles show a surface; the mosaic is written without a curvature correction.")
         corr = np.zeros(tile_shape[1:], dtype=np.float32)
