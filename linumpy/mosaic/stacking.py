@@ -788,11 +788,19 @@ def shift_alines(vol: np.ndarray, offset: np.ndarray) -> np.ndarray:
     slab as ``offset`` every A-line starts at its own surface, and with the
     negative of it the A-lines go back where they were.
     """
+    vol = np.asarray(vol, dtype=np.float32)
+    offset = np.asarray(offset, dtype=np.int32)
     nz = vol.shape[0]
-    index = np.arange(nz, dtype=np.int32)[:, None, None] + np.asarray(offset, dtype=np.int32)[None]
-    inside = (index >= 0) & (index < nz)
-    out = np.take_along_axis(np.asarray(vol, dtype=np.float32), np.clip(index, 0, nz - 1), axis=0)
-    out[~inside] = 0.0
+    out = np.empty(vol.shape, dtype=np.float32)
+
+    def _shift(rows: slice) -> None:
+        index = np.arange(nz, dtype=np.int32)[:, None, None] + offset[None, rows]
+        inside = (index >= 0) & (index < nz)
+        band = np.take_along_axis(vol[:, rows], np.clip(index, 0, nz - 1), axis=0)
+        band[~inside] = 0.0
+        out[:, rows] = band
+
+    _each_row_band(_shift, vol.shape[1])
     return out
 
 
