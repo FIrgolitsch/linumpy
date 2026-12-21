@@ -19,6 +19,29 @@ from linumpy.utils.planes import gaussian_filter_planes
 
 logger = logging.getLogger(__name__)
 
+# numpy releases the GIL on whole planes. A slab has about fifty of them, and more threads than this share memory
+# bandwidth only.
+_MAX_BLOCK_WORKERS = 16
+
+
+def _each(function: Callable[[int], Any], count: int) -> list:
+    """Call ``function`` with 0 to ``count - 1`` on the threads of the task, results in order.
+
+    The calls must not depend on each other: each one writes to planes of its own.
+    """
+    workers = min(thread_budget(_MAX_BLOCK_WORKERS), count)
+    if workers <= 1:
+        return [function(i) for i in range(count)]
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        return list(executor.map(function, range(count)))
+
+
+def _each_row_band(function: Callable[[slice], Any], rows: int) -> list:
+    """Call ``function`` with bands of rows, for work that runs along Z and leaves the A-lines apart."""
+    bands = min(thread_budget(_MAX_BLOCK_WORKERS), max(1, rows // 32))
+    edges = np.linspace(0, rows, bands + 1).astype(int)
+    return _each(lambda i: function(slice(int(edges[i]), int(edges[i + 1]))), bands)
+
 
 def enforce_z_consistency(
     z_matches: list,
@@ -851,16 +874,26 @@ def flatten_slab_depth(
     if trend[:n].any():
         if surface.any():
             gain = np.ones((nz, ny, nx), dtype=np.float32)
-            for k in range(n):
+
+            def _set_gain(k: int) -> None:
                 if trend[k].any():
                     gain[k] = np.exp(-upsample_plane(trend[k], cell, (ny, nx)))
+
+            _each(_set_gain, n)
             gain[n:] = gain[n - 1]
-            below = np.arange(nz, dtype=np.int32)[:, None, None] - surface[None]
-            out *= np.take_along_axis(gain, np.clip(below, 0, nz - 1), axis=0)
+
+            def _apply_gain(rows: slice) -> None:
+                below = np.arange(nz, dtype=np.int32)[:, None, None] - surface[None, rows]
+                out[:, rows] *= np.take_along_axis(gain[:, rows], np.clip(below, 0, nz - 1), axis=0)
+
+            _each_row_band(_apply_gain, ny)
         else:
-            for k in range(n):
+
+            def _scale_plane(k: int) -> None:
                 if trend[k].any():
                     out[k] *= np.exp(-upsample_plane(trend[k], cell, (ny, nx)))
+
+            _each(_scale_plane, n)
     if lost_from is not None:
         cells = np.repeat(np.repeat(lost_from, cell, axis=0), cell, axis=1)[:ny, :nx]
         first_lost = np.full((ny, nx), nz, dtype=np.int32)
@@ -1207,21 +1240,9 @@ def blend_overlap_z(fixed_region: np.ndarray, moving_region: np.ndarray, tissue_
     # Cosine (Hann) ramp: 0 → 1 with zero slope at both ends
     t = np.linspace(0, np.pi, nz)
     z_weights = 0.5 * (1 - np.cos(t))
-    alphas = np.broadcast_to(z_weights[:, np.newaxis, np.newaxis], fixed_region.shape).copy()
 
     fixed_valid = fixed_region > thr
     moving_valid = moving_region > thr
-    both_valid = fixed_valid & moving_valid
-    fixed_only = fixed_valid & ~moving_valid
-    moving_only = moving_valid & ~fixed_valid
-
-    blended = np.zeros_like(moving_region, dtype=np.float32)
-    if np.any(both_valid):
-        blended[both_valid] = ((1 - alphas) * fixed_region + alphas * moving_region)[both_valid]
-    if np.any(fixed_only):
-        blended[fixed_only] = fixed_region[fixed_only]
-    if np.any(moving_only):
-        blended[moving_only] = moving_region[moving_only]
 
     # A one-sided rim is a hard line: the other slice's tissue is off to
     # the side, so the Z Hann never sees it. Pull that rim toward the level
@@ -1229,24 +1250,40 @@ def blend_overlap_z(fixed_region: np.ndarray, moving_region: np.ndarray, tissue_
     # value and only its gain changes: writing the local means instead blurred
     # dim tissue and painted a tissue-bright halo where neither slice has any.
     # A 160 px translation gap is not closed here.
-    if np.any(fixed_only) or np.any(moving_only):
+    one_sided = bool(np.any(fixed_valid != moving_valid))
+    if one_sided:
         sigma = 8.0
         fixed_weight = gaussian_filter_planes(fixed_valid.astype(np.float32), sigma)
         moving_weight = gaussian_filter_planes(moving_valid.astype(np.float32), sigma)
-        fixed_mean = gaussian_filter_planes(np.where(fixed_valid, fixed_region, 0.0).astype(np.float32), sigma)
-        moving_mean = gaussian_filter_planes(np.where(moving_valid, moving_region, 0.0).astype(np.float32), sigma)
-        fixed_mean = fixed_mean / np.maximum(fixed_weight, 1e-6)
-        moving_mean = moving_mean / np.maximum(moving_weight, 1e-6)
-        near_both = (fixed_weight > 0.02) & (moving_weight > 0.02)
-        rim = near_both & fixed_only
-        if np.any(rim):
-            gain = np.clip(moving_mean / np.maximum(fixed_mean, 1e-6), 0.5, 2.0)
-            blended[rim] = (fixed_region * ((1.0 - alphas) + alphas * gain))[rim]
-        rim = near_both & moving_only
-        if np.any(rim):
-            gain = np.clip(fixed_mean / np.maximum(moving_mean, 1e-6), 0.5, 2.0)
-            blended[rim] = (moving_region * (alphas + (1.0 - alphas) * gain))[rim]
+        fixed_sum = gaussian_filter_planes(np.where(fixed_valid, fixed_region, 0.0).astype(np.float32), sigma)
+        moving_sum = gaussian_filter_planes(np.where(moving_valid, moving_region, 0.0).astype(np.float32), sigma)
 
+    blended = np.zeros_like(moving_region, dtype=np.float32)
+
+    def _blend_plane(k: int) -> None:
+        alpha, fixed, moving, out = z_weights[k], fixed_region[k], moving_region[k], blended[k]
+        both = fixed_valid[k] & moving_valid[k]
+        fixed_only = fixed_valid[k] & ~moving_valid[k]
+        moving_only = moving_valid[k] & ~fixed_valid[k]
+        # The weights are double precision, so the mix is rounded once, on assignment.
+        out[both] = (1 - alpha) * fixed[both].astype(np.float64) + alpha * moving[both].astype(np.float64)
+        out[fixed_only] = fixed[fixed_only]
+        out[moving_only] = moving[moving_only]
+        if not one_sided:
+            return
+        fixed_mean = fixed_sum[k] / np.maximum(fixed_weight[k], 1e-6)
+        moving_mean = moving_sum[k] / np.maximum(moving_weight[k], 1e-6)
+        near_both = (fixed_weight[k] > 0.02) & (moving_weight[k] > 0.02)
+        rim = near_both & fixed_only
+        if rim.any():
+            gain = np.clip(moving_mean[rim] / np.maximum(fixed_mean[rim], 1e-6), 0.5, 2.0).astype(np.float64)
+            out[rim] = fixed[rim] * ((1.0 - alpha) + alpha * gain)
+        rim = near_both & moving_only
+        if rim.any():
+            gain = np.clip(fixed_mean[rim] / np.maximum(moving_mean[rim], 1e-6), 0.5, 2.0).astype(np.float64)
+            out[rim] = moving[rim] * (alpha + (1.0 - alpha) * gain)
+
+    _each(_blend_plane, nz)
     return blended
 
 
@@ -1328,10 +1365,14 @@ def surface_confidence(
     above = gaussian_filter_planes(np.asarray(existing[:n], dtype=np.float32), sigma_xy)
     below = gaussian_filter_planes(np.asarray(incoming[:n], dtype=np.float32), sigma_xy)
     known = above > tissue_threshold
-    # A plane on which the slab above is empty says nothing about the planes below it.
-    ratio = np.where(known, below / np.maximum(above, 1e-6), -np.inf)
-    reached = np.maximum.accumulate(ratio, axis=0)
-    weight = np.clip((reached - low) / (high - low), 0.0, 1.0)
+
+    def _weight(rows: slice) -> np.ndarray:
+        # A plane on which the slab above is empty says nothing about the planes below it.
+        ratio = np.where(known[:, rows], below[:, rows] / np.maximum(above[:, rows], 1e-6), -np.inf)
+        reached = np.maximum.accumulate(ratio, axis=0)
+        return np.clip((reached - low) / (high - low), 0.0, 1.0)
+
+    weight = np.concatenate(_each_row_band(_weight, above.shape[1]), axis=1)
     if lost_level > 0:
         above_wide = gaussian_filter_planes(np.asarray(existing[:n], dtype=np.float32), lost_sigma_xy)
         below_wide = gaussian_filter_planes(np.asarray(incoming[:n], dtype=np.float32), lost_sigma_xy)
@@ -1384,16 +1425,19 @@ def blend_cut_face(
     out = paste_tissue(existing, incoming, threshold=tissue_threshold)
     out[:n] = blend_overlap_z(existing[:n], incoming[:n], tissue_threshold=tissue_threshold)
     if confidence is not None:
-        m = min(confidence.shape[0], existing.shape[0])
-        above = np.asarray(existing[:m], dtype=np.float32)
-        has_above = above > tissue_threshold
-        both = has_above & (np.asarray(incoming[:m]) > tissue_threshold)
-        weight = confidence[:m]
-        mixed = np.where(both, weight * out[:m] + (1.0 - weight) * above, out[:m])
-        # Where only the slab above has tissue it is kept as it is. The
-        # cross-fade pulls such voxels towards the incoming slab's tissue next
-        # to them, which here is the dim rim of its surface.
-        out[:m] = np.where(has_above & ~both, above, mixed)
+
+        def _hold_back(k: int) -> None:
+            above = np.asarray(existing[k], dtype=np.float32)
+            has_above = above > tissue_threshold
+            both = has_above & (np.asarray(incoming[k]) > tissue_threshold)
+            weight = confidence[k]
+            mixed = np.where(both, weight * out[k] + (1.0 - weight) * above, out[k])
+            # Where only the slab above has tissue it is kept as it is. The
+            # cross-fade pulls such voxels towards the incoming slab's tissue next
+            # to them, which here is the dim rim of its surface.
+            out[k] = np.where(has_above & ~both, above, mixed)
+
+        _each(_hold_back, min(confidence.shape[0], existing.shape[0]))
     return out
 
 
@@ -1703,10 +1747,15 @@ def joint_profile_gain(
 
     def cell_log(volume: np.ndarray, usable: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Log of the mean over the usable voxels of each cell, and the cells that have enough of them."""
-        values = np.asarray(volume[:, : cy * cell, : cx * cell], dtype=np.float32)
-        kept = usable[:, : cy * cell, : cx * cell]
-        total = np.where(kept, values, 0.0).reshape(-1, cy, cell, cx, cell).sum(axis=(2, 4))
-        count = kept.reshape(-1, cy, cell, cx, cell).sum(axis=(2, 4))
+
+        def _cells(k: int) -> tuple[np.ndarray, np.ndarray]:
+            values = np.asarray(volume[k : k + 1, : cy * cell, : cx * cell], dtype=np.float32)
+            kept = usable[k : k + 1, : cy * cell, : cx * cell]
+            plane_total = np.where(kept, values, 0.0).reshape(-1, cy, cell, cx, cell).sum(axis=(2, 4))
+            return plane_total, kept.reshape(-1, cy, cell, cx, cell).sum(axis=(2, 4))
+
+        planes = _each(_cells, volume.shape[0])
+        total, count = (np.concatenate([plane[i] for plane in planes]) for i in (0, 1))
         known = count >= min_fraction * cell * cell
         return np.where(known, np.log(np.maximum(total / np.maximum(count, 1), 1e-6)), 0.0).astype(np.float32), known
 
@@ -1841,13 +1890,20 @@ def apply_joint_profile_gain(
         Edge of the XY cells in pixels.
     """
     shape = (overlap.shape[1], overlap.shape[2])
-    for k in range(above.shape[0]):
+    last = gain_overlap.shape[0] - 1
+
+    def _lift_above(k: int) -> None:
         above[k] *= np.exp(upsample_plane(gain_above[k], cell, shape))
-    factor = None
-    for k in range(overlap.shape[0]):
-        if k < gain_overlap.shape[0]:
-            factor = np.exp(upsample_plane(gain_overlap[k], cell, shape))
+
+    def _lift_overlap(k: int) -> None:
+        factor = np.exp(upsample_plane(gain_overlap[k], cell, shape))
         overlap[k] *= factor
+        if k == last:
+            for deeper in range(last + 1, overlap.shape[0]):
+                overlap[deeper] *= factor
+
+    _each(_lift_above, above.shape[0])
+    _each(_lift_overlap, min(last + 1, overlap.shape[0]))
 
 
 def restore_dropped(block: np.ndarray, first_plane: int, dropped: tuple[int, int, np.ndarray, np.ndarray]) -> np.ndarray:
@@ -1954,19 +2010,19 @@ def drop_overlifted(
             return dropped, 0
         mask = dropped[2].copy()
         values[mask] = dropped[3]
-    n_new = 0
-    for p in range(first, stop):
+
+    def _drop_plane(i: int) -> int:
+        p = first + i
         if p < joint:
             k = p - above_first_plane
             if k < 0 or k >= gain_above.shape[0]:
-                continue
+                return 0
             gain = upsample_plane(gain_above[k], cell, (ny, nx))
             source = above[k]
         else:
             k = p - joint
             gain = upsample_plane(gain_overlap[min(k, gain_overlap.shape[0] - 1)], cell, (ny, nx))
             source = overlap[k]
-        i = p - first
         values[i] *= np.exp(np.minimum(gain, drop_lift))
         near = (p >= surface - reach) & np.isfinite(surface)
         new = (gain > drop_lift) & near & (source > tissue_threshold) & ~mask[i]
@@ -1974,7 +2030,9 @@ def drop_overlifted(
             values[i][new] = source[new] * np.exp(drop_lift - gain[new])
             source[new] = 0.0
             mask[i] |= new
-            n_new += int(new.sum())
+        return int(new.sum())
+
+    n_new = sum(_each(_drop_plane, stop - first))
     if not mask.any():
         return None, 0
     return (first, stop, mask, values[mask]), n_new
@@ -2047,23 +2105,28 @@ def fill_joint_gaps(
     nz = out.shape[0]
     if max_gap <= 0 or nz < 3:
         return out, 0
-    valid = out > float(tissue_threshold)
     index = np.arange(nz, dtype=np.int32)[:, None, None]
-    above = np.maximum.accumulate(np.where(valid, index, -1), axis=0)
-    below = np.minimum.accumulate(np.where(valid, index, nz)[::-1], axis=0)[::-1]
-    run = below - above - 1
-    closed = ~valid & (above >= 0) & (below < nz)
-    # Only the runs that contain the last plane before the joint or the first after it.
-    gap = closed & (run <= max_gap) & (above < joint) & (below > joint - 1)
-    if also is not None:
-        gap |= closed & (run <= max_gap) & np.asarray(also, dtype=bool)
-    n_filled = int(gap.sum())
-    if n_filled == 0:
-        return out, 0
-    top = np.take_along_axis(out, np.clip(above, 0, nz - 1), axis=0)
-    bottom = np.take_along_axis(out, np.clip(below, 0, nz - 1), axis=0)
-    weight = (index - above) / np.maximum(below - above, 1)
-    out[gap] = ((1.0 - weight) * top + weight * bottom)[gap]
+
+    def _fill(rows: slice) -> int:
+        band = out[:, rows]
+        valid = band > float(tissue_threshold)
+        above = np.maximum.accumulate(np.where(valid, index, -1), axis=0)
+        below = np.minimum.accumulate(np.where(valid, index, nz)[::-1], axis=0)[::-1]
+        run = below - above - 1
+        closed = ~valid & (above >= 0) & (below < nz)
+        # Only the runs that contain the last plane before the joint or the first after it.
+        gap = closed & (run <= max_gap) & (above < joint) & (below > joint - 1)
+        if also is not None:
+            gap |= closed & (run <= max_gap) & np.asarray(also[:, rows], dtype=bool)
+        n_gap = int(gap.sum())
+        if n_gap:
+            z, y, x = np.nonzero(gap)
+            top_plane, bottom_plane = above[z, y, x], below[z, y, x]
+            weight = (z.astype(np.int32) - top_plane) / np.maximum(bottom_plane - top_plane, 1)
+            band[z, y, x] = (1.0 - weight) * band[top_plane, y, x] + weight * band[bottom_plane, y, x]
+        return n_gap
+
+    n_filled = sum(_each_row_band(_fill, out.shape[1]))
     return out, n_filled
 
 
