@@ -17,9 +17,7 @@ import argparse
 from pathlib import Path
 from typing import Any
 
-import dask.array as da
 import numpy as np
-import torch
 from linum_basic.core import BaSiC
 
 from linumpy.geometry.interface import find_tissue_interface
@@ -115,7 +113,11 @@ def fit_curvature(interface_tiles: np.ndarray, n_planes: int, smoothness: float,
     numpy.ndarray, shape (H, W)
         Shift of each A-line in planes, with mean 0.
     """
-    device = "cuda" if use_gpu and torch.cuda.is_available() else None
+    device = None
+    if use_gpu:
+        import torch
+
+        device = "cuda" if torch.cuda.is_available() else None
     # The fit multiplies one shape by a level per tile, while curvature adds the same shift at every
     # depth. With all tiles at one depth the two are the same; otherwise shallow tiles, where the
     # shift is a larger fraction of the depth, make the shape too strong.
@@ -135,7 +137,7 @@ def _apply_subvoxel_shift(tile_xp: Any, corr_xp: Any, z_arange: Any, nz_full: in
     the window the outermost plane is repeated: a circular roll would put planes
     from the bottom of the slab above tissue that starts at the first plane.
     """
-    corr_floor = xp.floor(corr_xp).astype(xp.int64)
+    corr_floor = xp.floor(corr_xp).astype(xp.int32)
     frac = (corr_xp - corr_floor).astype(xp.float32)
     z_idx0 = xp.clip(z_arange + corr_floor[None, :, :], 0, nz_full - 1)
     z_idx1 = xp.clip(z_arange + corr_floor[None, :, :] + 1, 0, nz_full - 1)
@@ -157,37 +159,34 @@ def main() -> None:
         if args.use_gpu and not GPU_AVAILABLE:
             print("GPU requested but not available, falling back to CPU")
 
-    # Load ome-zarr data once and reuse the in-memory copy for both the
-    # interface detection and the per-tile shift.
     vol, res = read_omezarr(args.input_zarr, level=0)
-    dtype = vol.dtype
     tile_shape = vol.chunks
     vol_data = np.asarray(vol)  # (Z, Y, X)
     nz_full, ny_full, nx_full = vol_data.shape
 
+    if use_gpu:
+        import cupy as cp
+
+        xp: Any = cp
+    else:
+        xp = np
+    # One transfer to the device serves the interface detection and the shift.
+    vol_xp = xp.asarray(vol_data)
+
     # find_tissue_interface expects axes (Y, X, Z).
-    data_yxz = np.moveaxis(vol_data, 0, -1)
     z0 = find_tissue_interface(
-        np.abs(data_yxz),
+        xp.moveaxis(xp.abs(vol_xp), 0, -1),
         s_xy=args.sigma_xy,
         s_z=args.sigma_z,
         use_log=args.use_log,
-        use_gpu=args.use_gpu,
+        use_gpu=use_gpu,
     )
-    del data_yxz
 
     # Extract per-tile interface depth maps for the fit.
-    n_tiles_y = ny_full // tile_shape[1]
-    n_tiles_x = nx_full // tile_shape[2]
-    tiles = []
-    for i in range(n_tiles_y):
-        for j in range(n_tiles_x):
-            rmin = i * tile_shape[1]
-            rmax = (i + 1) * tile_shape[1]
-            cmin = j * tile_shape[2]
-            cmax = (j + 1) * tile_shape[2]
-            tiles.append(z0[rmin:rmax, cmin:cmax].astype(float))
-    interface_tiles = np.asarray(tiles)
+    tile_y, tile_x = tile_shape[1], tile_shape[2]
+    n_tiles_y, n_tiles_x = ny_full // tile_y, nx_full // tile_x
+    grid = z0[: n_tiles_y * tile_y, : n_tiles_x * tile_x].reshape(n_tiles_y, tile_y, n_tiles_x, tile_x)
+    interface_tiles = grid.swapaxes(1, 2).reshape(-1, tile_y, tile_x).astype(float)
 
     usable = tiles_with_surface(interface_tiles, nz_full, margin=2 * args.sigma_z)
     print(f"Curvature fit on {int(usable.sum())} of {len(usable)} tiles that show a surface.")
@@ -198,34 +197,15 @@ def main() -> None:
         print("WARNING: too few tiles show a surface; the mosaic is written without a curvature correction.")
         corr = np.zeros(tile_shape[1:], dtype=np.float32)
 
-    if use_gpu:
-        import cupy as cp
+    # The correction is the same for every tile. One row of tiles at a time bounds the memory of the shift.
+    z_arange = xp.arange(nz_full, dtype=xp.int32)[:, None, None]
+    corr_row = xp.asarray(np.tile(corr, (1, n_tiles_x)), dtype=xp.float32)
+    width = n_tiles_x * tile_x
+    for row in range(0, n_tiles_y * tile_y, tile_y):
+        shifted = _apply_subvoxel_shift(vol_xp[:, row : row + tile_y, :width], corr_row, z_arange, nz_full, xp)
+        vol_xp[:, row : row + tile_y, :width] = shifted.astype(vol_xp.dtype, copy=False)
 
-        xp: Any = cp
-    else:
-        xp = np
-
-    z_arange = xp.arange(nz_full, dtype=xp.int64)[:, None, None]
-    corr_xp = xp.asarray(corr, dtype=xp.float32)
-
-    # Per-tile loop bounds peak memory; the correction map is shared across
-    # tile positions and broadcast against each in-memory tile.
-    vol_corr = np.empty_like(vol_data)
-    for i in range(n_tiles_y):
-        for j in range(n_tiles_x):
-            rmin = i * tile_shape[1]
-            rmax = (i + 1) * tile_shape[1]
-            cmin = j * tile_shape[2]
-            cmax = (j + 1) * tile_shape[2]
-            tile_np = vol_data[:, rmin:rmax, cmin:cmax]
-            tile_xp = xp.asarray(tile_np) if use_gpu else tile_np
-            tile_shifted = _apply_subvoxel_shift(tile_xp, corr_xp, z_arange, nz_full, xp)
-            tile_shifted = to_cpu(tile_shifted) if use_gpu else tile_shifted
-            vol_corr[:, rmin:rmax, cmin:cmax] = tile_shifted.astype(dtype, copy=False)
-
-    # Write directly without an intermediate temp zarr store.
-    dask_arr = da.from_array(vol_corr, chunks=tile_shape)
-    save_omezarr(dask_arr, args.output_zarr, voxel_size=res, chunks=tile_shape, n_levels=args.n_levels)
+    save_omezarr(to_cpu(vol_xp), args.output_zarr, voxel_size=res, chunks=tile_shape, n_levels=args.n_levels)
 
 
 if __name__ == "__main__":
