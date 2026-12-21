@@ -183,6 +183,8 @@ Detect and correct focal plane curvature in a 3D mosaic.
 linum-detect-focal-curvature <input.ome.zarr> <output.ome.zarr> \
     [--n_levels <n>] \
     [--smoothness <w>] \
+    [--sigma_xy <px>] \
+    [--sigma_z <planes>] \
     [--use_log] \
     [--use_gpu] \
     [--verbose]

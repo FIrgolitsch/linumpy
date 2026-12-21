@@ -761,7 +761,7 @@ process fix_focal_curvature {
     def gpu_flag = params.use_gpu ? "--use_gpu" : "--no-use_gpu"
     """
     linum-detect-focal-curvature ${mosaic_grid} "mosaic_grid_z${slice_id}_focal_fix.ome.zarr" \\
-        --n_levels 0 --smoothness ${params.fix_curvature_smoothness} ${gpu_flag}
+        --n_levels 0 --smoothness ${params.fix_curvature_smoothness} --sigma_z ${params.fix_curvature_sigma_z} ${gpu_flag}
     """
 
     stub:

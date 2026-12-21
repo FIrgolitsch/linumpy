@@ -20,7 +20,6 @@ from typing import Any
 import numpy as np
 from linum_basic.core import BaSiC
 
-from linumpy.geometry.interface import find_tissue_interface
 from linumpy.gpu import GPU_AVAILABLE, print_gpu_info, to_cpu
 from linumpy.io.zarr import read_omezarr, save_omezarr
 
@@ -32,6 +31,8 @@ FIT_DEPTH = 20.0
 MAX_TILE_DEVIATION = 2.5
 MIN_TILE_SPREAD = 0.2
 MIN_TILES = 5
+# Planes at either end of the window in which a surface does not count.
+WINDOW_MARGIN = 4.0
 
 
 def _build_arg_parser() -> argparse.ArgumentParser:
@@ -46,7 +47,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         help="Gaussian smoothing sigma in X and Y before interface detection [%(default)s]",
     )
     p.add_argument(
-        "--sigma_z", type=float, default=2.0, help="Gaussian smoothing sigma in Z before interface detection [%(default)s]"
+        "--sigma_z", type=float, default=1.0, help="Gaussian smoothing sigma in Z before interface detection [%(default)s]"
     )
     p.add_argument(
         "--smoothness",
@@ -63,6 +64,63 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--verbose", action="store_true", help="Print GPU information.")
     return p
+
+
+def interface_in_tiles(
+    vol_xp: Any, tile_shape: tuple[int, int], sigma_xy: float, sigma_z: float, *, use_log: bool, xp: Any
+) -> np.ndarray:
+    """Detect the interface of every tile, from that tile alone and to a fraction of a plane.
+
+    The interface is where the brightness rises most steeply with depth. A tile
+    is smoothed with its own edge pixels around it: across the border lies the
+    next tile, whose face is at another depth there when the tiles are tilted.
+    A parabola through the steepest plane and its two neighbours places the
+    interface between the planes.
+
+    Parameters
+    ----------
+    vol_xp : array, shape (Z, Y, X)
+        Mosaic, on the device of ``xp``.
+    tile_shape : tuple of int
+        Size of a tile in Y and X. Rows and columns past the last whole tile are ignored.
+    sigma_xy : float
+        Width in pixels of the mean taken in the plane.
+    sigma_z : float
+        Smoothing in depth, in planes. A wide one moves the interface by an amount that
+        changes across the tile, and adds curvature that is not there.
+    use_log : bool
+        Work on the logarithm of the brightness.
+    xp : module
+        ``numpy`` or ``cupy``.
+
+    Returns
+    -------
+    numpy.ndarray, shape (N, H, W)
+        Interface depth in planes, tiles in row order.
+    """
+    if xp is np:
+        from scipy import ndimage as ndi
+    else:
+        from cupyx.scipy import ndimage as ndi
+
+    tile_y, tile_x = tile_shape
+    n_planes, n_y, n_x = vol_xp.shape[0], vol_xp.shape[1] // tile_y, vol_xp.shape[2] // tile_x
+    size = max(1, round(sigma_xy))
+    found = []
+    for i in range(n_y):
+        row = xp.abs(vol_xp[:, i * tile_y : (i + 1) * tile_y, : n_x * tile_x]).reshape(n_planes, tile_y, n_x, tile_x)
+        row = row.astype(xp.float32).transpose(2, 0, 1, 3)
+        if use_log:
+            row = xp.where(row > 0, xp.log(xp.where(row > 0, row, 1.0)), row)
+        row = ndi.uniform_filter(row, (1, 1, size, size), mode="nearest")
+        rise = ndi.gaussian_filter1d(row, sigma_z, axis=1, order=1)
+        steepest = rise.argmax(axis=1)
+        middle = xp.clip(steepest, 1, n_planes - 2)
+        before, at, after = (xp.take_along_axis(rise, (middle + k)[:, None], axis=1)[:, 0] for k in (-1, 0, 1))
+        bend = before - 2.0 * at + after
+        inside = (steepest == middle) & (bend < 0)
+        found.append(to_cpu(steepest + xp.where(inside, 0.5 * (before - after) / xp.where(inside, bend, 1.0), 0.0)))
+    return np.concatenate(found).astype(float)
 
 
 def tiles_with_surface(interface_tiles: np.ndarray, n_planes: int, margin: float) -> np.ndarray:
@@ -121,13 +179,19 @@ def fit_curvature(interface_tiles: np.ndarray, n_planes: int, smoothness: float,
     # The fit multiplies one shape by a level per tile, while curvature adds the same shift at every
     # depth. With all tiles at one depth the two are the same; otherwise shallow tiles, where the
     # shift is a larger fraction of the depth, make the shape too strong.
-    offset = np.median(interface_tiles, axis=(1, 2), keepdims=True)
-    stack = ((interface_tiles - offset + FIT_DEPTH) / n_planes).astype(np.float32)
+    level = interface_tiles - np.median(interface_tiles, axis=(1, 2), keepdims=True)
+    # The fit is a sum of cosines, which run flat at the edges of a tile and bend a tilted face back there.
+    # The tilt is taken out first and added to the result.
+    rows, columns = (np.linspace(-0.5, 0.5, size) for size in level.shape[1:])
+    basis = np.column_stack([np.ones(level[0].size), np.repeat(rows, columns.size), np.tile(columns, rows.size)])
+    slopes = np.linalg.lstsq(basis, np.median(level, axis=0).ravel(), rcond=None)[0]
+    tilt = slopes[1] * rows[:, None] + slopes[2] * columns[None, :]
+    stack = ((level - tilt + FIT_DEPTH) / n_planes).astype(np.float32)
     model = BaSiC(stack, backend="torch" if device else "numpy", device=device)
     model.prepare()
     # prepare() sets the weight from the data only while it is unset.
     model.l_s = smoothness
-    return (model.run().get_flatfield() - 1.0) * FIT_DEPTH
+    return tilt + (model.run().get_flatfield() - 1.0) * FIT_DEPTH
 
 
 def _apply_subvoxel_shift(tile_xp: Any, corr_xp: Any, z_arange: Any, nz_full: int, xp: Any) -> Any:
@@ -173,22 +237,11 @@ def main() -> None:
     # One transfer to the device serves the interface detection and the shift.
     vol_xp = xp.asarray(vol_data)
 
-    # find_tissue_interface expects axes (Y, X, Z).
-    z0 = find_tissue_interface(
-        xp.moveaxis(xp.abs(vol_xp), 0, -1),
-        s_xy=args.sigma_xy,
-        s_z=args.sigma_z,
-        use_log=args.use_log,
-        use_gpu=use_gpu,
-    )
-
-    # Extract per-tile interface depth maps for the fit.
     tile_y, tile_x = tile_shape[1], tile_shape[2]
     n_tiles_y, n_tiles_x = ny_full // tile_y, nx_full // tile_x
-    grid = z0[: n_tiles_y * tile_y, : n_tiles_x * tile_x].reshape(n_tiles_y, tile_y, n_tiles_x, tile_x)
-    interface_tiles = grid.swapaxes(1, 2).reshape(-1, tile_y, tile_x).astype(float)
+    interface_tiles = interface_in_tiles(vol_xp, (tile_y, tile_x), args.sigma_xy, args.sigma_z, use_log=args.use_log, xp=xp)
 
-    usable = tiles_with_surface(interface_tiles, nz_full, margin=2 * args.sigma_z)
+    usable = tiles_with_surface(interface_tiles, nz_full, margin=WINDOW_MARGIN)
     print(f"Curvature fit on {int(usable.sum())} of {len(usable)} tiles that show a surface.")
     if usable.sum() >= MIN_TILES:
         # Fractional correction; kept as float for the sub-voxel shift.

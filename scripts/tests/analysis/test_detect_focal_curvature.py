@@ -7,6 +7,7 @@ from scripts.analysis.linum_detect_focal_curvature import (
     DEFAULT_SMOOTHNESS,
     _apply_subvoxel_shift,
     fit_curvature,
+    interface_in_tiles,
     tiles_with_surface,
 )
 
@@ -30,6 +31,33 @@ def test_fit_recovers_a_known_shape():
     shape = _bowl()
     found = fit_curvature(_tiles(shape, 60, np.random.default_rng(0)), N_PLANES, DEFAULT_SMOOTHNESS)
     assert np.sqrt(np.mean((found - shape) ** 2)) < 0.25
+
+
+def test_fit_follows_a_tilt_up_to_the_tile_edges():
+    shape = _bowl(tilt=6.0, sag=0.0)
+    found = fit_curvature(_tiles(shape, 80, np.random.default_rng(4)), N_PLANES, DEFAULT_SMOOTHNESS)
+    np.testing.assert_allclose(found[:, [0, 1, -2, -1]], shape[:, [0, 1, -2, -1]], atol=0.15)
+
+
+def _tilted_tiles(size: int = 24, planes: int = 60) -> tuple[np.ndarray, np.ndarray]:
+    """Two by three tiles whose faces all run from plane 20.3 to 30.3: the depth steps back at every border."""
+    face = np.tile(np.linspace(20.3, 30.3, size), 3)[None, :].repeat(2 * size, axis=0)
+    depth = np.arange(planes)[:, None, None] - face[None]
+    return (0.1 + 1.0 / (1.0 + np.exp(-2.0 * depth))).astype(np.float32), face[:size, :size]
+
+
+def test_interface_is_found_to_a_fraction_of_a_plane():
+    volume, face = _tilted_tiles()
+    found = interface_in_tiles(volume, face.shape, 1.0, 1.0, use_log=False, xp=np)
+    np.testing.assert_allclose(found, np.broadcast_to(face, (6, *face.shape)), atol=0.1)
+
+
+def test_interface_of_a_tile_does_not_depend_on_its_neighbours():
+    volume, face = _tilted_tiles()
+    size = face.shape[0]
+    found = interface_in_tiles(volume, face.shape, 3.0, 1.0, use_log=False, xp=np)
+    alone = interface_in_tiles(volume[:, :size, :size], face.shape, 3.0, 1.0, use_log=False, xp=np)
+    np.testing.assert_allclose(found, np.broadcast_to(alone, found.shape), atol=1e-4)
 
 
 def test_flat_interface_gets_no_correction():

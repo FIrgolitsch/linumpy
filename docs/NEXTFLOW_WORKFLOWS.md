@@ -206,6 +206,7 @@ nextflow run soct_3d_reconst.nf \
 | `fix_curvature_enabled` | `false` | Detect and compensate focal curvature artifacts (after illumination correction) |
 | `fix_curvature_before_illum` | `false` | Roll the focal curvature flat before the illumination fit instead of after. Use with `fix_illum_per_z_fit`: a per-plane flat-field followed by the roll leaves a ramp across every tile. |
 | `fix_curvature_smoothness` | `3.0` | Smoothness weight of the curvature fit (linum-basic). Higher gives a smoother shape |
+| `fix_curvature_sigma_z` | `1.0` | Smoothing in depth, in planes, before the tissue surface is looked for |
 | `fix_illum_fit_max_samples` | `2000` | Max tile samples for BaSiC flatfield estimation (higher = better fit, more memory) |
 | `fix_illum_max_iterations` | `500` | Max BaSiC optimizer iterations (higher = better convergence, slower) |
 | `fix_illum_darkfield` | `false` | Also fit a per-tile additive darkfield. Disabled by default: out-of-tile zero padding can make BaSiC fit a darkfield > signal and zero the volume. Enable when residual tile waffle pattern persists after flatfield correction. |

@@ -129,26 +129,33 @@ via anti-aliased Gaussian + spline zoom
 
 #### 1b. Focal curvature correction (optional, `fix_curvature_enabled`)
 
-The tissue–water interface is detected as the strongest smoothed Z-gradient:
-$z_0(y,x) = \arg\max_z \partial_z I$ after Gaussian smoothing
-($\sigma_{xy}, \sigma_z$) and optional log transform
-(<ref_snippet file="/Users/frans/code/linumpy/linumpy/geometry/interface.py" lines="111-188" />).
+The tissue–water interface is where the brightness rises most steeply with
+depth, $z_0(y,x) = \arg\max_z \partial_z I$, after a mean over
+$\sigma_{xy}$ pixels in the plane and Gaussian smoothing over $\sigma_z$ planes.
+It is looked for in every tile by itself, and a parabola through the steepest
+plane and its neighbours gives a fraction of a plane.
+
 Tiles without a surface in the window (water, tissue that starts above the
 window) are left out. The others are brought to one common depth $d$, because
-curvature shifts every depth by the same amount while the fit multiplies. A
-smooth "flatfield" $F(y,x)$ is fitted to these maps with linum-basic
-(`fix_curvature_smoothness`, default 3), and the per-A-line correction is
+curvature shifts every depth by the same amount while the fit multiplies. The
+mean tilt $T(y,x)$ of these tiles is taken out, a smooth "flatfield" $F(y,x)$ is
+fitted to the rest with linum-basic (`fix_curvature_smoothness`, default 3), and
+the per-A-line correction is
 
 $$
-\text{corr}(y,x) = (F(y,x) - 1)\,d,\qquad
+\text{corr}(y,x) = T(y,x) + (F(y,x) - 1)\,d,\qquad
 I'(z, y, x) = I\bigl(z + \text{corr}(y,x),\; y,\; x\bigr)
 $$
 
 implemented as a sub-voxel shift with linear interpolation between adjacent
 planes; beyond either end of the window the outermost plane is repeated
-(<ref_snippet file="/Users/frans/code/linumpy/scripts/analysis/linum_detect_focal_curvature.py" lines="133-146" />).
+(<ref_snippet file="/Users/frans/code/linumpy/scripts/analysis/linum_detect_focal_curvature.py" lines="197-210" />).
 The smoothness was chosen on 276 slabs of five brains: of the weights 0.3, 1, 3
 and 10, a weight of 3 left the flattest surface.
+Against the surface in raw tiles at full resolution (10 slabs of two brains), a
+smoothing of 1 plane adds about 3 µm of curvature where 2 planes added 4.5 µm.
+The tilt is taken out because the fit is a sum of cosines, which bend a tilted
+tile back at its edges, by 3 µm at the outermost pixel.
 With fewer than five usable tiles the mosaic is written without a correction.
 A quadratic surface $\hat z_0 = a + by + cx + dy^2 + exy + fx^2$ is also
 available in `linumpy/geometry/interface.py:fit_interface` but is not used by
