@@ -3,7 +3,12 @@ import numpy as np
 import pytest
 
 from linumpy.io.test_data import get_data
-from scripts.analysis.linum_detect_focal_curvature import DEFAULT_SMOOTHNESS, fit_curvature, tiles_with_surface
+from scripts.analysis.linum_detect_focal_curvature import (
+    DEFAULT_SMOOTHNESS,
+    _apply_subvoxel_shift,
+    fit_curvature,
+    tiles_with_surface,
+)
 
 N_PLANES = 60
 
@@ -30,6 +35,15 @@ def test_fit_recovers_a_known_shape():
 def test_flat_interface_gets_no_correction():
     found = fit_curvature(_tiles(np.zeros((48, 48)), 60, np.random.default_rng(1)), N_PLANES, DEFAULT_SMOOTHNESS)
     assert np.abs(found).max() < 0.25
+
+
+@pytest.mark.parametrize("shift", [-2.5, 0.0, 1.0, 2.5])
+def test_shift_reads_each_a_line_at_its_depth_and_holds_the_ends(shift):
+    depth = np.arange(10, dtype=np.float32)
+    tile = np.broadcast_to(depth[:, None, None], (10, 2, 2)).copy()
+    z = np.arange(10, dtype=np.int64)[:, None, None]
+    found = _apply_subvoxel_shift(tile, np.full((2, 2), shift, dtype=np.float32), z, 10, np)
+    np.testing.assert_allclose(found[:, 0, 0], np.clip(depth + shift, 0, 9), atol=1e-5)
 
 
 def test_tiles_without_a_surface_are_left_out():

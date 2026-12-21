@@ -4,9 +4,8 @@
 
 The script estimates a per-tile water-tissue interface, fits a smooth
 flat-field with linum-basic to recover the systematic focal-plane curvature from
-the tiles that show a surface, then
-applies a sub-voxel circular roll along Z to each A-line. The roll is
-vectorised via ``take_along_axis`` with linear interpolation between the
+the tiles that show a surface, then applies a sub-voxel shift along Z to each
+A-line. The shift is vectorised via ``take_along_axis`` with linear interpolation between the
 neighbouring depth indices, so a fractional correction map is preserved
 instead of being truncated to integer voxels.
 """
@@ -129,17 +128,17 @@ def fit_curvature(interface_tiles: np.ndarray, n_planes: int, smoothness: float,
     return (model.run().get_flatfield() - 1.0) * FIT_DEPTH
 
 
-def _apply_subvoxel_roll(tile_xp: Any, corr_xp: Any, z_arange: Any, nz_full: int, xp: Any) -> Any:
-    """Circular sub-voxel roll along axis 0 with linear interpolation.
+def _apply_subvoxel_shift(tile_xp: Any, corr_xp: Any, z_arange: Any, nz_full: int, xp: Any) -> Any:
+    """Sub-voxel shift of each A-line along axis 0 with linear interpolation.
 
-    Equivalent to ``tile[:, m, n] = roll(tile[:, m, n], -corr[m, n])`` for
-    integer ``corr``, generalised to fractional shifts by linearly interpolating
-    between the two neighbouring integer offsets.
+    Plane ``z`` of the result is read at depth ``z + corr``. Beyond either end of
+    the window the outermost plane is repeated: a circular roll would put planes
+    from the bottom of the slab above tissue that starts at the first plane.
     """
     corr_floor = xp.floor(corr_xp).astype(xp.int64)
     frac = (corr_xp - corr_floor).astype(xp.float32)
-    z_idx0 = (z_arange + corr_floor[None, :, :]) % nz_full
-    z_idx1 = (z_arange + corr_floor[None, :, :] + 1) % nz_full
+    z_idx0 = xp.clip(z_arange + corr_floor[None, :, :], 0, nz_full - 1)
+    z_idx1 = xp.clip(z_arange + corr_floor[None, :, :] + 1, 0, nz_full - 1)
     v0 = xp.take_along_axis(tile_xp, z_idx0, axis=0).astype(xp.float32)
     v1 = xp.take_along_axis(tile_xp, z_idx1, axis=0).astype(xp.float32)
     return (1.0 - frac[None, :, :]) * v0 + frac[None, :, :] * v1
@@ -159,7 +158,7 @@ def main() -> None:
             print("GPU requested but not available, falling back to CPU")
 
     # Load ome-zarr data once and reuse the in-memory copy for both the
-    # interface detection and the per-tile roll.
+    # interface detection and the per-tile shift.
     vol, res = read_omezarr(args.input_zarr, level=0)
     dtype = vol.dtype
     tile_shape = vol.chunks
@@ -193,7 +192,7 @@ def main() -> None:
     usable = tiles_with_surface(interface_tiles, nz_full, margin=2 * args.sigma_z)
     print(f"Curvature fit on {int(usable.sum())} of {len(usable)} tiles that show a surface.")
     if usable.sum() >= MIN_TILES:
-        # Fractional correction; kept as float for sub-voxel rolling.
+        # Fractional correction; kept as float for the sub-voxel shift.
         corr = fit_curvature(interface_tiles[usable], nz_full, args.smoothness, use_gpu=use_gpu)
     else:
         print("WARNING: too few tiles show a surface; the mosaic is written without a curvature correction.")
@@ -220,9 +219,9 @@ def main() -> None:
             cmax = (j + 1) * tile_shape[2]
             tile_np = vol_data[:, rmin:rmax, cmin:cmax]
             tile_xp = xp.asarray(tile_np) if use_gpu else tile_np
-            tile_rolled = _apply_subvoxel_roll(tile_xp, corr_xp, z_arange, nz_full, xp)
-            tile_rolled = to_cpu(tile_rolled) if use_gpu else tile_rolled
-            vol_corr[:, rmin:rmax, cmin:cmax] = tile_rolled.astype(dtype, copy=False)
+            tile_shifted = _apply_subvoxel_shift(tile_xp, corr_xp, z_arange, nz_full, xp)
+            tile_shifted = to_cpu(tile_shifted) if use_gpu else tile_shifted
+            vol_corr[:, rmin:rmax, cmin:cmax] = tile_shifted.astype(dtype, copy=False)
 
     # Write directly without an intermediate temp zarr store.
     dask_arr = da.from_array(vol_corr, chunks=tile_shape)

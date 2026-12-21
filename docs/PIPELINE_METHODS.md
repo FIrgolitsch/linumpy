@@ -141,11 +141,11 @@ smooth "flatfield" $F(y,x)$ is fitted to these maps with linum-basic
 
 $$
 \text{corr}(y,x) = (F(y,x) - 1)\,d,\qquad
-I'(z, y, x) = I\bigl((z - \text{corr}(y,x)) \bmod N_z,\; y,\; x\bigr)
+I'(z, y, x) = I\bigl(z + \text{corr}(y,x),\; y,\; x\bigr)
 $$
 
-implemented as a sub-voxel circular roll with linear interpolation between
-adjacent integer shifts
+implemented as a sub-voxel shift with linear interpolation between adjacent
+planes; beyond either end of the window the outermost plane is repeated
 (<ref_snippet file="/Users/frans/code/linumpy/scripts/analysis/linum_detect_focal_curvature.py" lines="133-146" />).
 The smoothness was chosen on 276 slabs of five brains: of the weights 0.3, 1, 3
 and 10, a weight of 3 left the flattest surface.
