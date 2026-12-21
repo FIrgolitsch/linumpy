@@ -192,8 +192,7 @@ Detect and correct focal plane curvature in a 3D mosaic.
 ```bash
 linum-detect-focal-curvature <input.ome.zarr> <output.ome.zarr> \
     [--n_levels <n>] \
-    [--n_processes <n>] \
-    [--block_size <n>] \
+    [--smoothness <w>] \
     [--use_log] \
     [--use_gpu] \
     [--verbose]

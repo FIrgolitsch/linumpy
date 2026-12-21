@@ -133,17 +133,23 @@ The tissue–water interface is detected as the strongest smoothed Z-gradient:
 $z_0(y,x) = \arg\max_z \partial_z I$ after Gaussian smoothing
 ($\sigma_{xy}, \sigma_z$) and optional log transform
 (<ref_snippet file="/Users/frans/code/linumpy/linumpy/geometry/interface.py" lines="111-188" />).
-A smooth multiplicative "flatfield" $F(y,x)$ is fitted to the per-tile interface
-depth maps using BaSiC, and the per-A-line correction is
+Tiles without a surface in the window (water, tissue that starts above the
+window) are left out. The others are brought to one common depth $d$, because
+curvature shifts every depth by the same amount while the fit multiplies. A
+smooth "flatfield" $F(y,x)$ is fitted to these maps with linum-basic
+(`fix_curvature_smoothness`, default 3), and the per-A-line correction is
 
 $$
-\text{corr}(y,x) = (F(y,x) - 1)\,\bar z_0,\qquad
+\text{corr}(y,x) = (F(y,x) - 1)\,d,\qquad
 I'(z, y, x) = I\bigl((z - \text{corr}(y,x)) \bmod N_z,\; y,\; x\bigr)
 $$
 
 implemented as a sub-voxel circular roll with linear interpolation between
 adjacent integer shifts
-(<ref_snippet file="/Users/frans/code/linumpy/scripts/analysis/linum_detect_focal_curvature.py" lines="54-67" />).
+(<ref_snippet file="/Users/frans/code/linumpy/scripts/analysis/linum_detect_focal_curvature.py" lines="133-146" />).
+The smoothness was chosen on 276 slabs of five brains: of the weights 0.3, 1, 3
+and 10, a weight of 3 left the flattest surface.
+With fewer than five usable tiles the mosaic is written without a correction.
 A quadratic surface $\hat z_0 = a + by + cx + dy^2 + exy + fx^2$ is also
 available in `linumpy/geometry/interface.py:fit_interface` but is not used by
 the current script.

@@ -3,7 +3,8 @@
 """Detect and fix the focal curvature in a 3D mosaic grid.
 
 The script estimates a per-tile water-tissue interface, fits a smooth
-flat-field with BaSiC to recover the systematic focal-plane curvature, then
+flat-field with linum-basic to recover the systematic focal-plane curvature from
+the tiles that show a surface, then
 applies a sub-voxel circular roll along Z to each A-line. The roll is
 vectorised via ``take_along_axis`` with linear interpolation between the
 neighbouring depth indices, so a fractional correction map is preserved
@@ -19,11 +20,21 @@ from typing import Any
 
 import dask.array as da
 import numpy as np
-from basicpy import BaSiC
+import torch
+from linum_basic.core import BaSiC
 
 from linumpy.geometry.interface import find_tissue_interface
 from linumpy.gpu import GPU_AVAILABLE, print_gpu_info, to_cpu
 from linumpy.io.zarr import read_omezarr, save_omezarr
+
+# Weight of the curvature fit, chosen on all slabs of five brains: see docs/PIPELINE_METHODS.md, 1b.
+DEFAULT_SMOOTHNESS = 3.0
+# Common depth, in planes, that every tile is brought to before the fit.
+FIT_DEPTH = 20.0
+# A tile shows a surface when its depths stay near their median (in planes) and are not one constant.
+MAX_TILE_DEVIATION = 2.5
+MIN_TILE_SPREAD = 0.2
+MIN_TILES = 5
 
 
 def _build_arg_parser() -> argparse.ArgumentParser:
@@ -40,6 +51,12 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--sigma_z", type=float, default=2.0, help="Gaussian smoothing sigma in Z before interface detection [%(default)s]"
     )
+    p.add_argument(
+        "--smoothness",
+        type=float,
+        default=DEFAULT_SMOOTHNESS,
+        help="Smoothness weight of the curvature fit (linum-basic ``l_s``). Higher = smoother [%(default)s].",
+    )
     p.add_argument("--use_log", action="store_true", help="Apply log transform before gradient detection")
     p.add_argument(
         "--use_gpu",
@@ -49,6 +66,67 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--verbose", action="store_true", help="Print GPU information.")
     return p
+
+
+def tiles_with_surface(interface_tiles: np.ndarray, n_planes: int, margin: float) -> np.ndarray:
+    """Mark the tiles whose interface is a surface inside the imaged window.
+
+    The detector returns a depth for every A-line, also where there is no
+    interface: in water it is noise, and where the tissue starts above the
+    window it sits on the first planes. Such tiles say nothing about the
+    curvature, and in a slab where they are the majority they decide the fit.
+
+    Parameters
+    ----------
+    interface_tiles : numpy.ndarray, shape (N, H, W)
+        Interface depth of every tile, in planes.
+    n_planes : int
+        Depth of the volume in planes.
+    margin : float
+        Tiles with a median depth within this many planes of either end of the
+        window are left out.
+
+    Returns
+    -------
+    numpy.ndarray of bool, shape (N,)
+        True for the tiles to fit.
+    """
+    median = np.median(interface_tiles, axis=(1, 2))
+    deviation = np.median(np.abs(interface_tiles - median[:, None, None]), axis=(1, 2))
+    inside = (median > margin) & (median < n_planes - margin)
+    return inside & (deviation <= MAX_TILE_DEVIATION) & (interface_tiles.std(axis=(1, 2)) > MIN_TILE_SPREAD)
+
+
+def fit_curvature(interface_tiles: np.ndarray, n_planes: int, smoothness: float, *, use_gpu: bool = False) -> np.ndarray:
+    """Fit the interface shape that all tiles share.
+
+    Parameters
+    ----------
+    interface_tiles : numpy.ndarray, shape (N, H, W)
+        Interface depth of the tiles to fit, in planes.
+    n_planes : int
+        Depth of the volume in planes.
+    smoothness : float
+        Weight of the flat-field penalty; higher gives a smoother shape.
+    use_gpu : bool
+        Fit on the CUDA device when PyTorch finds one.
+
+    Returns
+    -------
+    numpy.ndarray, shape (H, W)
+        Shift of each A-line in planes, with mean 0.
+    """
+    device = "cuda" if use_gpu and torch.cuda.is_available() else None
+    # The fit multiplies one shape by a level per tile, while curvature adds the same shift at every
+    # depth. With all tiles at one depth the two are the same; otherwise shallow tiles, where the
+    # shift is a larger fraction of the depth, make the shape too strong.
+    offset = np.median(interface_tiles, axis=(1, 2), keepdims=True)
+    stack = ((interface_tiles - offset + FIT_DEPTH) / n_planes).astype(np.float32)
+    model = BaSiC(stack, backend="torch" if device else "numpy", device=device)
+    model.prepare()
+    # prepare() sets the weight from the data only while it is unset.
+    model.l_s = smoothness
+    return (model.run().get_flatfield() - 1.0) * FIT_DEPTH
 
 
 def _apply_subvoxel_roll(tile_xp: Any, corr_xp: Any, z_arange: Any, nz_full: int, xp: Any) -> Any:
@@ -99,7 +177,7 @@ def main() -> None:
     )
     del data_yxz
 
-    # Extract per-tile interface depth maps for BaSiC.
+    # Extract per-tile interface depth maps for the fit.
     n_tiles_y = ny_full // tile_shape[1]
     n_tiles_x = nx_full // tile_shape[2]
     tiles = []
@@ -109,15 +187,17 @@ def main() -> None:
             rmax = (i + 1) * tile_shape[1]
             cmin = j * tile_shape[2]
             cmax = (j + 1) * tile_shape[2]
-            tile = z0[rmin:rmax, cmin:cmax].astype(float) / nz_full
-            tiles.append(tile)
+            tiles.append(z0[rmin:rmax, cmin:cmax].astype(float))
+    interface_tiles = np.asarray(tiles)
 
-    optimizer = BaSiC(get_darkfield=False, smoothness_flatfield=1)
-    optimizer.fit(np.asarray(tiles))
-    flatfield = optimizer.flatfield
-
-    # Fractional per-tile correction; kept as float for sub-voxel rolling.
-    corr = (flatfield - 1.0) * float(z0.mean())
+    usable = tiles_with_surface(interface_tiles, nz_full, margin=2 * args.sigma_z)
+    print(f"Curvature fit on {int(usable.sum())} of {len(usable)} tiles that show a surface.")
+    if usable.sum() >= MIN_TILES:
+        # Fractional correction; kept as float for sub-voxel rolling.
+        corr = fit_curvature(interface_tiles[usable], nz_full, args.smoothness, use_gpu=use_gpu)
+    else:
+        print("WARNING: too few tiles show a surface; the mosaic is written without a curvature correction.")
+        corr = np.zeros(tile_shape[1:], dtype=np.float32)
 
     if use_gpu:
         import cupy as cp
