@@ -156,7 +156,7 @@ $$
 
 implemented as a sub-voxel shift with linear interpolation between adjacent
 planes; beyond either end of the window the outermost plane is repeated
-(<ref_snippet file="/Users/frans/code/linumpy/scripts/analysis/linum_detect_focal_curvature.py" lines="291-304" />).
+(`shift_a_lines` in <ref_file file="/Users/frans/code/linumpy/linumpy/geometry/focal_curvature.py" />).
 The smoothness was chosen on 276 slabs of five brains: of the weights 0.3, 1, 3
 and 10, a weight of 3 left the flattest surface.
 A smoothing in depth of 2 planes instead of 1 adds curvature that is not there.
@@ -164,7 +164,18 @@ The tilt is taken out before the fit because the fit is a sum of cosines, which
 bend a tilted tile back at its edges.
 On 276 slabs of five brains the depth step left in the overlaps is 0.1 to 0.7 µm
 (median per brain and axis); without the step on the overlaps it is 0.5 to 3.6 µm.
-With fewer than five usable tiles the mosaic is written without a correction.
+A slab with fewer than five usable tiles has no shape of its own.
+
+**One shape per acquisition** (`fix_curvature_pooled`, default on). The optics are
+the same for all slabs, so the shape taken out is the pixelwise median over the
+slabs. Slabs further from it than four robust standard deviations (and at least
+0.1 plane rms) are left out and the median is taken again until nothing changes.
+These are the slabs whose tissue starts above the imaging window: the detected
+surface is not the tissue surface there, and its step between tiles is wrong by up
+to 13 µm. The step was also measured without a surface, by matching the texture of
+the tissue in the overlaps: it is the same in all slabs of a brain, and in the slabs
+left out it differs from the pooled shape by 0.4 to 3.5 µm (median per brain and
+axis) where the slab's own shape is off by 1 to 10 µm.
 A quadratic surface $\hat z_0 = a + by + cx + dy^2 + exy + fx^2$ is also
 available in `linumpy/geometry/interface.py:fit_interface` but is not used by
 the current script.

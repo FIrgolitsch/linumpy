@@ -514,7 +514,7 @@ def collect(
         data.missing.append("stack: no metrics file")
     # A published folder keeps the files of steps that an earlier run had on.
     # With a trace, a step counts only when this run has a task of it.
-    ran = {row.get("process", "") for row in data.trace}
+    ran = {row.get("process", "").rsplit(":", 1)[-1] for row in data.trace}
     for key, (process, patterns) in OPTIONAL_METRICS.items():
         found = _first(root, patterns)
         if found and (not ran or process in ran):

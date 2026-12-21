@@ -610,7 +610,9 @@ def _atlas(data: RunData, images: ImageSet) -> str:
 def _run(data: RunData) -> str:
     by_process: dict[str, dict[str, float]] = {}
     for row in data.trace:
-        entry = by_process.setdefault(row.get("process", "?"), {"tasks": 0, "cached": 0, "time": 0.0, "failed": 0})
+        entry = by_process.setdefault(
+            row.get("process", "?").rsplit(":", 1)[-1], {"tasks": 0, "cached": 0, "time": 0.0, "failed": 0}
+        )
         entry["tasks"] += 1
         status = row.get("status", "")
         if status == "CACHED":

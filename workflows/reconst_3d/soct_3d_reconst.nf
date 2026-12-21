@@ -211,7 +211,10 @@ workflow {
     // Tile geometry is the zarr chunk size (native camera tile downsampled);
     // tile_fov_mm is intentionally NOT passed here (it misaligns BaSiC tiles).
     roll_first = params.fix_curvature_enabled && params.fix_curvature_before_illum
-    illum_input = roll_first ? fix_focal_curvature(resampled) : resampled
+    if (roll_first) {
+        flatten_focal_curvature(resampled)
+    }
+    illum_input = roll_first ? flatten_focal_curvature.out.mosaics : resampled
     illum_corrected = illum_input
     if (params.fix_illum_enabled) {
         fix_illumination_basic(illum_input)
@@ -219,7 +222,10 @@ workflow {
         report_illum = fix_illumination_basic.out.diagnostics.mix(fix_illumination_basic.out.figures.flatten())
     }
 
-    illum_fixed = (params.fix_curvature_enabled && !roll_first) ? fix_focal_curvature(illum_corrected) : illum_corrected
+    if (params.fix_curvature_enabled && !roll_first) {
+        flatten_focal_curvature(illum_corrected)
+    }
+    illum_fixed = (params.fix_curvature_enabled && !roll_first) ? flatten_focal_curvature.out.mosaics : illum_corrected
 
     // Stage 2: XY Stitching (image-registration-based blend refinement)
     if (params.stitch_global_transform) {
@@ -750,19 +756,83 @@ process resample_mosaic_grid {
     """
 }
 
-process fix_focal_curvature {
+// The optics are the same for all slabs: measured on each, brought to one
+// shape, taken out of every slab.
+workflow flatten_focal_curvature {
+    take:
+    mosaics
+
+    main:
+    if (params.fix_curvature_pooled) {
+        estimate_focal_curvature(mosaics)
+        pool_focal_curvature(estimate_focal_curvature.out.collect())
+        shape = pool_focal_curvature.out.shape
+    }
+    else {
+        shape = channel.value(file('NO_SHAPE'))
+    }
+    fix_focal_curvature(mosaics.combine(shape))
+
+    emit:
+    mosaics = fix_focal_curvature.out
+}
+
+process estimate_focal_curvature {
     input:
     tuple val(slice_id), path(mosaic_grid)
+
+    output:
+    path "focal_shape_z${slice_id}.npz"
+
+    script:
+    def gpu_flag = params.use_gpu ? "--use_gpu" : "--no-use_gpu"
+    """
+    linum-estimate-focal-curvature ${mosaic_grid} focal_shape_z${slice_id}.npz \\
+        --smoothness ${params.fix_curvature_smoothness} --sigma_z ${params.fix_curvature_sigma_z} \\
+        --overlap_fraction ${params.stitch_overlap_fraction} ${gpu_flag}
+    """
+
+    stub:
+    """
+    touch focal_shape_z${slice_id}.npz
+    """
+}
+
+process pool_focal_curvature {
+    publishDir "${params.output}/focal_curvature", mode: 'copy'
+
+    input:
+    path "shapes/*"
+
+    output:
+    path "focal_shape.npz", emit: shape
+    path "focal_shape.json", emit: report
+
+    script:
+    """
+    linum-pool-focal-curvature focal_shape.npz shapes/*.npz --report focal_shape.json
+    """
+
+    stub:
+    """
+    touch focal_shape.npz focal_shape.json
+    """
+}
+
+process fix_focal_curvature {
+    input:
+    tuple val(slice_id), path(mosaic_grid), path(shape)
 
     output:
     tuple val(slice_id), path("mosaic_grid_z${slice_id}_focal_fix.ome.zarr")
 
     script:
     def gpu_flag = params.use_gpu ? "--use_gpu" : "--no-use_gpu"
+    def shape_arg = shape.name != 'NO_SHAPE' ? "--shape ${shape}" : ""
     """
     linum-detect-focal-curvature ${mosaic_grid} "mosaic_grid_z${slice_id}_focal_fix.ome.zarr" \\
         --n_levels 0 --smoothness ${params.fix_curvature_smoothness} --sigma_z ${params.fix_curvature_sigma_z} \\
-        --overlap_fraction ${params.stitch_overlap_fraction} ${gpu_flag}
+        --overlap_fraction ${params.stitch_overlap_fraction} ${shape_arg} ${gpu_flag}
     """
 
     stub:

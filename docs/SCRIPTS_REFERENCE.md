@@ -181,6 +181,7 @@ Detect and correct focal plane curvature in a 3D mosaic.
 
 ```bash
 linum-detect-focal-curvature <input.ome.zarr> <output.ome.zarr> \
+    [--shape <pooled.npz>] \
     [--n_levels <n>] \
     [--smoothness <w>] \
     [--sigma_xy <px>] \
@@ -189,6 +190,23 @@ linum-detect-focal-curvature <input.ome.zarr> <output.ome.zarr> \
     [--use_log] \
     [--use_gpu] \
     [--verbose]
+```
+
+### linum-estimate-focal-curvature
+
+Measure the focal curvature on one mosaic, without correcting it.
+
+```bash
+linum-estimate-focal-curvature <input.ome.zarr> <shape.npz> \
+    [--smoothness <w>] [--sigma_xy <px>] [--sigma_z <planes>] [--overlap_fraction <f>] [--use_gpu]
+```
+
+### linum-pool-focal-curvature
+
+Bring the shapes of all slabs of an acquisition to one; slabs far from the others are left out.
+
+```bash
+linum-pool-focal-curvature <pooled.npz> <shape.npz>... [--report <report.json>]
 ```
 
 ### linum-compensate-illumination

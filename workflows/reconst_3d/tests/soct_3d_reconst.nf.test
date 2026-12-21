@@ -214,6 +214,8 @@ nextflow_pipeline {
                 names
             }
             assert tasks.count { it.name =~ /fix_focal_curvature/ } == 2
+            assert tasks.count { it.name =~ /estimate_focal_curvature/ } == 2
+            assert tasks.count { it.name =~ /pool_focal_curvature/ } == 1
             assert tasks.count { it.name =~ /fix_illumination_basic/ } == 2
             // The staged input of each step shows which one ran first.
             assert staged(/mosaic_grid_z\d+_focal_fix\.ome\.zarr/).any { it ==~ /mosaic_grid_z\d+_illum_fix\.ome\.zarr/ }
