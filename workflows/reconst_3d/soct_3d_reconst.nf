@@ -71,6 +71,12 @@ workflow {
         if (faceAbove) {
             sliceConfigLabel += "; cut face above the window: ${faceAbove.sort().join(' ')}"
         }
+        // Slabs with tissue darker than the agarose (keep_dim_tissue): only their normalisation changes.
+        def keepDim = Helpers.sliceConfigFlagged(slice_config_path, 'keep_dim_tissue')
+        Helpers.setKeepDimTissue(keepDim)
+        if (keepDim) {
+            sliceConfigLabel += "; dim tissue kept: ${keepDim.sort().join(' ')}"
+        }
     }
     else if (params.slice_config) {
         error("Slice config file not found: ${slice_config_path}")
@@ -1172,7 +1178,7 @@ process normalize {
 
     script:
     def gpu_flag = params.use_gpu ? "--use_gpu" : "--no-use_gpu"
-    // Slabs flagged face_above_window in slice_config.csv keep their dim tissue. Empty for every other slice.
+    // Slabs flagged face_above_window or keep_dim_tissue in slice_config.csv keep their dim tissue. Empty for every other slice.
     // The parameter is read here, in the process, so that a new value runs the tasks again.
     def face_flag = Helpers.normalizeFaceArg(slice_id, params.normalize_outline_margin)
     """

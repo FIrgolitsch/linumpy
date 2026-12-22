@@ -50,16 +50,23 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "inside the outline is kept and everything outside it is set to 0.",
     )
     p.add_argument(
+        "--keep_dim_tissue",
+        action="store_true",
+        help="Part of the tissue of this slab is darker than the agarose (keep_dim_tissue in\n"
+        "slice_config.csv). The section is outlined as with --face_above_window, the dim\n"
+        "tissue inside the outline is kept and everything outside it is set to 0.",
+    )
+    p.add_argument(
         "--outline_planes",
         type=int,
         default=15,
-        help="With --face_above_window: number of first planes in the outline of the section. [%(default)s]",
+        help="With an outlined section: number of first planes in the outline of the section. [%(default)s]",
     )
     p.add_argument(
         "--outline_margin",
         type=float,
         default=1.2,
-        help="With --face_above_window: the outline grows from the bright tissue into the columns\n"
+        help="With an outlined section: the outline grows from the bright tissue into the columns\n"
         "next to it that are brighter than this many times the agarose level. 0 keeps the\n"
         "outline at the Otsu threshold. [%(default)s]",
     )
@@ -125,12 +132,13 @@ def main() -> None:
     vol, res = read_omezarr(args.in_image, level=0)
     vol_data = vol[:]
 
-    if args.face_above_window:
+    if args.face_above_window or args.keep_dim_tissue:
         section_mask, agarose_mask, otsu_threshold = get_section_mask(
             vol_data, args.sigma, args.outline_planes, args.outline_margin, use_gpu=use_gpu
         )
+        reason = "Cut face above the window" if args.face_above_window else "Dim tissue kept"
         print(
-            f"Cut face above the window: section outlined on the first {args.outline_planes} planes and the whole depth, "
+            f"{reason}: section outlined on the first {args.outline_planes} planes and the whole depth, "
             f"{int(section_mask.sum())} of {section_mask.size} columns are tissue"
         )
         vol_normalized, background_thresholds = normalize_volume(

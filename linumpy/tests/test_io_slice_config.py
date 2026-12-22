@@ -328,6 +328,17 @@ def test_cuts_between_leaves_out_slices_that_share_their_face_with_the_next(tmp_
     assert slice_config.same_face_slices(old) == set()
 
 
+def test_keep_dim_tissue_slices_reads_the_flag(tmp_path: Path):
+    src = tmp_path / "slice_config.csv"
+    src.write_text(
+        "slice_id,use,face_above_window,keep_dim_tissue\n21,true,,true\n22,true,true,\n23,true,,no\n", encoding="utf-8"
+    )
+    assert slice_config.keep_dim_tissue_slices(src) == {"21"}
+    old = tmp_path / "old.csv"
+    old.write_text("slice_id,use\n21,true\n", encoding="utf-8")
+    assert slice_config.keep_dim_tissue_slices(old) == set()
+
+
 def test_face_above_window_slices_reads_the_flag(tmp_path: Path):
     src = tmp_path / "slice_config.csv"
     _write(

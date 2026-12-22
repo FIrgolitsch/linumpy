@@ -60,6 +60,7 @@ CANONICAL_COLUMNS: list[str] = [
     "signal_lost",
     "same_face_as_next",
     "face_above_window",
+    "keep_dim_tissue",
     "galvo_shift_override",
     "shift_override_from",
     "shift_override_x_mm",
@@ -428,6 +429,18 @@ def face_above_window_slices(path: Path) -> set[str]:
     """
     rows = read(path)
     return {sid for sid, row in rows.items() if get_flag(row, "face_above_window")}
+
+
+def keep_dim_tissue_slices(path: Path) -> set[str]:
+    """Return slice IDs flagged ``keep_dim_tissue=true``.
+
+    Part of the tissue of such a slab is darker than the agarose around it. The
+    normalisation outlines the section and keeps that tissue in place of setting
+    it to zero. Nothing else changes for the slab. The flag is set by hand. A
+    file without the column flags no slice.
+    """
+    rows = read(path)
+    return {sid for sid, row in rows.items() if get_flag(row, "keep_dim_tissue")}
 
 
 def depth_step_overrides(path: Path) -> dict[str, int]:

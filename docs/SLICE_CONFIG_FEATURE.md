@@ -85,6 +85,7 @@ The schema is defined by `linumpy.io.slice_config.CANONICAL_COLUMNS` and is enfo
 | `signal_lost` | boolean | by hand | `true` for a slab that loses its signal below its first planes (bright for a few planes, black below, where the slab above still shows the tissue). The stack keeps the slab above under such a slab wherever the slab is less than half as bright (needs `stack_surface_handover_planes`). No stage sets it, and it has no setting elsewhere: this column is the only place. |
 | `same_face_as_next` | boolean | by hand | `true` when no tissue was cut between this slice and the next one: both show the same block face (a second or overview scan). The stack then counts one slicing interval less between the slices around it. Without it an excluded repeat scan is taken for a missing slice of tissue, and everything after it is placed one interval too deep. |
 | `face_above_window` | boolean | by hand | `true` for a slab whose cut face lies above the depth window: the window shows tissue from its first plane on and no surface, and the tissue falls below the agarose level in the deeper planes. The interface crop then keeps the window from its first plane (`--surface_index 0`; the detection otherwise lands inside the tissue and drops the brightest planes), and the normalisation outlines the section on the first planes and keeps the dim tissue inside it (`--face_above_window`; the outline grows from the bright tissue into connected columns above `normalize_outline_margin` times the agarose level). Such a slab is not cropped at its surface, which then lies at a different plane on every A-line. The stack zeroes the water above the surface over the whole depth of the slab and makes its joint (levelling, hand-over, cross-fade) at the surface plane of each A-line. |
+| `keep_dim_tissue` | boolean | by hand | `true` for a slab in which part of the tissue is darker than the agarose around it. The normalisation sets everything below the agarose level to zero; for such a slab it outlines the section and keeps the dim tissue inside it (`--keep_dim_tissue`, with `normalize_outline_margin`). The crop and all other steps stay as they are. Not needed for a slab flagged `face_above_window`, which has it already. |
 | `galvo_shift_override` | int | by hand | Galvo shift of this slice in A-lines, used by the preprocessing workflow in place of the shift the grid step detects. Only that grid is made again on resume. This replaces the former `galvo_shift_overrides` parameter. |
 | `shift_override_from`, `shift_override_x_mm`, `shift_override_y_mm` | int, float, float | by hand | Fixes the placement of this slab: the shift from slice `shift_override_from` to this slice is set to these values (mm, as in `shifts_xy.csv`) and counts as reliable, so it is not estimated again. All three are needed. Read by `linum-align-mosaics-3d-from-shifts`; this replaces the former `common_space_shift_overrides` file. |
 | `shift_override_source` | string | by hand | Where the override comes from (a measurement, an earlier run). Not read by any stage. |
@@ -255,18 +256,18 @@ The algorithm samples up to 3× more candidate tiles than `n_samples` to account
 def detect_galvo_shift(aip, n_pixel_return):
     # Compute average A-line profile from the AIP (Average Intensity Projection)
     profile = aip.mean(axis=1)
-    
+
     # For each possible shift, compute intensity differences
     # between start and end of the shifted profile
-    # The correct shift makes both boundaries of the galvo return 
+    # The correct shift makes both boundaries of the galvo return
     # show high differences (since they transition to/from image data)
-    
+
     similarities = []
     for s in range(len(profile) - n_pixel_return):
         # Product of differences at both boundaries
         foo = differences[s] * differences[s + n_pixel_return]
         similarities.append(foo)
-    
+
     # The shift with maximum similarity product is the correct one
     shift = argmax(similarities)
 ```
@@ -282,25 +283,24 @@ This function samples multiple tiles from a slice to find the most reliable galv
 
 **Sampling strategy:**
 ```python
-def detect_galvo_for_slice(tiles, n_extra, threshold=0.6, n_samples=5,
-                           axial_resolution=None, min_intensity=20.0):
+def detect_galvo_for_slice(tiles, n_extra, threshold=0.6, n_samples=5, axial_resolution=None, min_intensity=20.0):
     # Sample 3x more candidates to account for empty tiles
     n_candidates = n_samples * 3
-    
+
     for idx in candidate_indices:
         tile = tiles[idx]
-        
+
         # Skip low-intensity (background) tiles
         if tile.mean() < min_intensity:
             continue
-        
+
         # Detect shift and confidence for this tile
         shift, confidence = detect_galvo_shift(tile_aip, n_extra)
-        
+
         # Keep track of valid detections
         if confidence >= threshold:
             valid_detections.append((shift, confidence))
-    
+
     # Return the detection with highest confidence
     return best_shift, best_confidence
 ```
@@ -345,11 +345,7 @@ Image Region | Galvo Return | Image Region
 
 **Final Score Calculation:**
 ```python
-artifact_score = (
-    contrast_score * 0.50 +
-    sharpness_score * 0.30 +
-    anomaly_score * 0.20
-)
+artifact_score = contrast_score * 0.50 + sharpness_score * 0.30 + anomaly_score * 0.20
 ```
 
 ### Score Interpretation
@@ -643,10 +639,13 @@ rows = slice_config_io.read("slice_config.csv")
 rows = slice_config_io.stamp(rows, "03", {"interpolated": True, "interpolation_method_used": "zmorph"})
 
 # Stamp many slices at once.
-rows = slice_config_io.stamp_many(rows, {
-    "03": {"rehomed": True, "rehoming_reliable": False},
-    "07": {"rehomed": True, "rehoming_reliable": True},
-})
+rows = slice_config_io.stamp_many(
+    rows,
+    {
+        "03": {"rehomed": True, "rehoming_reliable": False},
+        "07": {"rehomed": True, "rehoming_reliable": True},
+    },
+)
 
 # Merge a directory of per-slice manifest fragments (used by finalise_interpolation).
 rows = slice_config_io.merge_fragments(rows, "interpolate_missing_slice/")
@@ -796,8 +795,6 @@ The detection during mosaic creation re-samples tiles and may sample different t
 from linumpy.preproc.xyzcorr import detect_galvo_for_slice
 
 # Test with verbose output
-shift, conf = detect_galvo_for_slice(
-    tiles, n_extra=40, threshold=0.6, n_samples=5, min_intensity=20.0
-)
+shift, conf = detect_galvo_for_slice(tiles, n_extra=40, threshold=0.6, n_samples=5, min_intensity=20.0)
 print(f"shift={shift}, confidence={conf}")
 ```

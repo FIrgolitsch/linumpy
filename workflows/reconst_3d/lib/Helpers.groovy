@@ -17,7 +17,7 @@ import org.slf4j.LoggerFactory
  *   - Path utilities        : normalizePath, joinPath, resolveSubjectName,
  *                             partitionSlicesAndTransforms
  *   - Slice config parsing  : parseSliceConfig, sliceConfigFlagged,
- *                             setFaceAboveWindow, cropSurfaceArg,
+ *                             setFaceAboveWindow, setKeepDimTissue, cropSurfaceArg,
  *                             normalizeFaceArg
  *   - CLI flag builders     : pyramidArgs, annotatedScreenshotArgs,
  *                             diagEnabled, stack*Args (option builders for
@@ -270,12 +270,25 @@ class Helpers {
         return isFaceAboveWindow(slice_id) ? '--surface_index 0 ' : ''
     }
 
-    /** Normalisation option of a slab whose cut face is above the window: keep the dim tissue inside the outline. */
+    // Slices flagged keep_dim_tissue in slice_config.csv: part of their tissue is darker
+    // than the agarose. Only the command of their normalisation changes.
+    private static Set<Integer> keepDimTissue = [] as Set<Integer>
+
+    static void setKeepDimTissue(Set<Integer> ids) {
+        keepDimTissue = ids
+    }
+
+    static boolean isKeepDimTissue(slice_id) {
+        def id = slice_id.toString().trim()
+        return id.isInteger() && keepDimTissue.contains(id.toInteger())
+    }
+
+    /** Normalisation option of a slab that keeps its dim tissue: cut face above the window, or flagged for it. */
     static String normalizeFaceArg(slice_id, outlineMargin) {
-        if (!isFaceAboveWindow(slice_id)) {
-            return ''
+        if (isFaceAboveWindow(slice_id)) {
+            return " --face_above_window --outline_margin ${outlineMargin}"
         }
-        return " --face_above_window --outline_margin ${outlineMargin}"
+        return isKeepDimTissue(slice_id) ? " --keep_dim_tissue --outline_margin ${outlineMargin}" : ''
     }
 
     // -------------------------------------------------------------------------

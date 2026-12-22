@@ -103,3 +103,23 @@ def test_face_above_window_keeps_dim_tissue_inside_the_section(script_runner, tm
     assert float(np.mean(kept[20:, inner_dome] > 0)) > 0.95
     # Nothing is left outside the section.
     assert float(np.abs(kept[:, outside]).max()) == 0.0
+
+
+def test_keep_dim_tissue_gives_the_same_slab_as_a_face_above_the_window(script_runner, tmp_path):
+    """The two flags differ in the crop, a step before this one; here they do the same."""
+    import dask.array as da
+
+    from linumpy.io.zarr import read_omezarr, save_omezarr
+
+    vol, _, _ = _slab_without_a_cut_face()
+    src = tmp_path / "slab.ome.zarr"
+    save_omezarr(da.from_array(vol), src, (0.01, 0.01, 0.01), n_levels=0)
+    results = []
+    for flag in ("--face_above_window", "--keep_dim_tissue"):
+        out = tmp_path / f"{flag.strip('-')}.ome.zarr"
+        ret = script_runner.run(
+            ["linum-normalize-intensities-per-slice", str(src), str(out), "--no-use_gpu", "--n_levels", "0", flag]
+        )
+        assert ret.success, ret.stderr
+        results.append(np.asarray(read_omezarr(out, level=0)[0][:]))
+    np.testing.assert_array_equal(results[0], results[1])
